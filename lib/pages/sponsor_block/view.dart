@@ -345,7 +345,14 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
                 TextButton(
                   onPressed: () {
                     Get.back();
-                    _blockServer = _textController.text;
+                    final input = _textController.text.trim();
+                    var cleaned = input;
+                    while (cleaned.endsWith('/')) {
+                      cleaned = cleaned.substring(0, cleaned.length - 1);
+                    }
+                    _blockServer = cleaned.isEmpty
+                        ? SponsorBlockApi.server
+                        : cleaned;
                     setting.put(SettingBoxKey.blockServer, _blockServer);
                     _checkServerStatus();
                     _getUserInfo();
