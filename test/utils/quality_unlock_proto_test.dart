@@ -25,12 +25,13 @@ Uint8List _field(int tag, int wire, List<int> payload) => Uint8List.fromList([
 
 PlayUrlModel _makePlayUrlModel() {
   final dash = Dash(duration: 100);
-  dash.video = [
-    VideoItem(id: 80, baseUrl: 'https://http-video', bandWidth: 500, codecid: 7, quality: VideoQuality.fromCode(80)),
-  ];
-  dash.audio = [
-    AudioItem(id: 30280, baseUrl: 'https://http-audio', bandWidth: 192000, codecid: 0),
-  ];
+  dash
+    ..video = [
+      VideoItem(id: 80, baseUrl: 'https://http-video', bandWidth: 500, codecid: 7, quality: VideoQuality.fromCode(80)),
+    ]
+    ..audio = [
+      AudioItem(id: 30280, baseUrl: 'https://http-audio', bandWidth: 192000, codecid: 0),
+    ];
   return PlayUrlModel(acceptQuality: [80], supportFormats: [], dash: dash);
 }
 
@@ -160,5 +161,15 @@ void main() {
     expect(model.dash!.audio!.first.baseUrl, 'https://pink-audio');
     expect(model.dash!.audio!.first.bandWidth, 104555);
     expect(model.acceptQuality, contains(125));
+
+    // 新增：isUnlockStream 标记与原 HTTP 音轨备份，确保切回 HTTP 低画质时可用 PC UA 同源音轨
+    expect(model.dash!.audio!.first.isUnlockStream, isTrue);
+    final v125 = model.dash!.video!.firstWhere((v) => v.id == 125);
+    expect(v125.isUnlockStream, isTrue);
+    final v80 = model.dash!.video!.firstWhere((v) => v.id == 80);
+    expect(v80.isUnlockStream, isFalse);
+    final backups = model.httpAudioBackups![30280]!;
+    expect(backups.single.baseUrl, 'https://http-audio');
+    expect(backups.single.isUnlockStream, isFalse);
   });
 }

@@ -27,6 +27,17 @@
 
 <br/>
 
+<!-- CUSTOM_FORK_DECLARATION_START -->
+> **本仓库是 [PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus) 的定制 fork（`custom` 分支），非官方发布。**
+>
+> **我们做了哪些修改与回馈：**
+> 1. **4483 端口 CDN 播放修复与加固**：修复部分带 4483 端口的 UPOS 链接播放失败问题，规范端口到 https/443，并修复正则未匹配端口号导致误换源 403 的问题（已反馈上游：[Issue #3795](https://github.com/bggRGjQaUbCoE/PiliPlus/issues/3795)）；同时合并了社区 PR #3788 的播放线路重试逻辑，收紧 `upgcxcode` 判断避免误改 PCDN 地址。
+> 2. **非大会员会员画质解锁（实验性）**：通过官方 `PlayViewUnite` 试看接口，让非大会员账号在片源本身支持的前提下使用 HDR 真彩 / 4K / 1080P60 画质（可在「设置 → 其他设置 → 解锁会员画质」开关）。实现方式参考了 BiliRoamingX 的相关思路。
+> 3. **空降助手默认源更新**：默认服务器改为 `https://bsb.prts.cc` 并修复双协议握手问题。
+>
+> 日常持续编译与私有维护在私有仓进行，本公开 fork 主要用于向上游提交 Issue / PR、交流修复代码。版权归原项目所有，请优先支持上游官方仓库。
+<!-- CUSTOM_FORK_DECLARATION_END -->
+
 ## 适配平台
 
 - [x] Android

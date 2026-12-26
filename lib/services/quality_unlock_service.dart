@@ -308,7 +308,7 @@ abstract final class QualityUnlockService {
     extra: {'account': const NoAccount()},
     headers: {
       'user-agent': PlayViewUniteCodec.pinkUa,
-      if (cookie != null) 'cookie': cookie,
+      'cookie': ?cookie,
     },
   );
 

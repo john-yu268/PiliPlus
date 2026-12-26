@@ -59,6 +59,7 @@ class UnlockedVideoStream {
         height: height,
         frameRate: frameRate.isEmpty ? '60.000' : frameRate,
         codecid: codecid,
+        isUnlockStream: true,
         quality: VideoQuality.fromFormat(quality, supportFormats),
       );
 }
@@ -87,6 +88,7 @@ class UnlockedAudioStream {
         bandWidth: bandwidth,
         codecid: codecid,
         codecs: 'mp4a.40.2',
+        isUnlockStream: true,
       );
 }
 
@@ -358,6 +360,15 @@ abstract final class PlayViewUniteCodec {
     data.acceptQuality = qSet;
 
     if (audioStreams.isNotEmpty) {
+      // 备份原 HTTP 音轨（按 id 分组），切回非解锁低画质视频时可切回纯 HTTP 音轨以保证同源鉴权
+      final httpBackups = <int, List<AudioItem>>{};
+      for (final a in dash.audio ?? <AudioItem>[]) {
+        if (!a.isUnlockStream) {
+          (httpBackups[a.id] ??= []).add(a);
+        }
+      }
+      data.httpAudioBackups = httpBackups;
+
       // 同 id 覆盖为 PlayViewUnite 版本，保证播放器选到对应音轨时使用粉版签名 URL
       final byId = <int, AudioItem>{};
       for (final a in dash.audio ?? <AudioItem>[]) {
@@ -472,8 +483,8 @@ abstract final class PlayViewUniteCodec {
   static int? _firstVarint(Uint8List? data, int field) {
     if (data == null) return null;
     int? found;
-    _forEachField(data, (f, w, _, num) {
-      if (f == field && w == 0 && found == null) found = num;
+    _forEachField(data, (f, w, _, number) {
+      if (f == field && w == 0 && found == null) found = number;
     });
     return found;
   }
