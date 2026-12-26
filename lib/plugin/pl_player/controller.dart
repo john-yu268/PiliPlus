@@ -1026,6 +1026,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }
       final previous = player.current.last;
       try {
+        _applyMediaHeader(player, dataSource: dataSource);
         await player.open(
           Media(
             _mediaUrl(retry.video, retry.audio),

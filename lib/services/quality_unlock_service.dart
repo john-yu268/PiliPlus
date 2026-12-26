@@ -177,7 +177,7 @@ abstract final class QualityUnlockService {
   }) {
     return _ongoingToken ??= _getAccessKeyImpl(
       account,
-      forceRefresh: forceRefresh,
+      forceRefresh,
     ).whenComplete(() => _ongoingToken = null);
   }
 
