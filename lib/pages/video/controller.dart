@@ -115,9 +115,6 @@ class VideoDetailController extends GetxController
   /// tabs相关配置
   late TabController tabCtr;
 
-  // 是否已通过官方试看接口合并高画质解锁流（播放时需清空 Referer）
-  bool _unlockedQualityUsed = false;
-
   // 请求返回的视频信息
   late PlayUrlModel data;
   final RxBool videoState = false.obs;
@@ -687,14 +684,17 @@ class VideoDetailController extends GetxController
     firstVideo = findVideoByQa(currentVideoQa.code, setCodecs: true);
     videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
 
-    /// 根据currentAudioQa 重新设置audioUrl
+    /// 根据currentAudioQa 重新设置audioUrl；非解锁视频搭配原 HTTP 同源音轨
     if (currentAudioQa != null) {
-      final firstAudio = data.dash!.audio!.firstWhere(
-        (i) => i.id == currentAudioQa!.code,
-        orElse: () => data.dash!.audio!.first,
-      );
-      _audioMirrors = firstAudio.playUrls;
-      audioUrl = VideoUtils.getCdnUrl(_audioMirrors, isAudio: true);
+      final audioList = _audioListFor(firstVideo.isUnlockStream);
+      if (audioList != null && audioList.isNotEmpty) {
+        final firstAudio = audioList.firstWhere(
+          (i) => i.id == currentAudioQa!.code,
+          orElse: () => audioList.first,
+        );
+        _audioMirrors = firstAudio.playUrls;
+        audioUrl = VideoUtils.getCdnUrl(_audioMirrors, isAudio: true);
+      }
     }
 
     playerInit();
@@ -730,7 +730,7 @@ class VideoDetailController extends GetxController
               audioMirrors: audioUrl?.isNotEmpty == true
                   ? _audioMirrors
                   : const [],
-              unlockQuality: _unlockedQualityUsed,
+              unlockQuality: !isFileSource && firstVideo.isUnlockStream,
             ),
       seekTo: seek,
       duration: data.timeLength == null
@@ -803,6 +803,18 @@ class VideoDetailController extends GetxController
     );
   }
 
+  /// 解锁流使用 PlayViewUnite 同源音轨（粉版 UA + 空 Referer），
+  /// 普通 HTTP 流使用备份的原 HTTP 音轨（PC UA + bilibili Referer），确保音画鉴权一致。
+  List<AudioItem>? _audioListFor(bool isUnlockVideo) {
+    if (isUnlockVideo) return data.dash?.audio;
+    final backups = data.httpAudioBackups;
+    if (backups == null || backups.isEmpty) return data.dash?.audio;
+    final all = <AudioItem>[
+      for (final list in backups.values) ...list,
+    ]..sort((a, b) => b.id.compareTo(a.id));
+    return all.isEmpty ? data.dash?.audio : all;
+  }
+
   Future<void> _supplementVideoQualities() async {
     final quality = data.missingVideoQualityBelowHighest;
     if (quality == -1) return;
@@ -853,7 +865,6 @@ class VideoDetailController extends GetxController
       preferCodecs = isWiFi ? Pref.preferCodecs : Pref.preferCodecsCellular;
     }
 
-    _unlockedQualityUsed = false;
     final result = await _getVideoUrl(VideoQuality.hdrVivid.code);
 
     if (result case Success(:final response)) {
@@ -863,15 +874,13 @@ class VideoDetailController extends GetxController
             QualityUnlockService.canTryUnlock &&
             !isFileSource) {
           try {
-            _unlockedQualityUsed = await QualityUnlockService.mergeUnlockedStreams(
+            await QualityUnlockService.mergeUnlockedStreams(
               data,
               aid: aid,
               bvid: bvid,
               cid: cid.value,
             );
-          } catch (_) {
-            _unlockedQualityUsed = false;
-          }
+          } catch (_) {}
         }
         await _supplementVideoQualities();
       }
@@ -977,7 +986,7 @@ class VideoDetailController extends GetxController
       videoUrl = VideoUtils.getCdnUrl(firstVideo.playUrls);
 
       AudioItem? firstAudio;
-      final audioList = dash.audio;
+      final audioList = _audioListFor(firstVideo.isUnlockStream);
       if (audioList != null && audioList.isNotEmpty) {
         firstAudio = VideoUtils.findTargetAudio(
           audioList,

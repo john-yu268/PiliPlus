@@ -40,4 +40,28 @@ void main() {
     expect(r.video, r.audio);
     expect(r.advance(''), isFalse);
   });
+
+  test('mcdn/mountaintoys 换源后失败时可回退到同路径原始备用 URL', () {
+    const origPath =
+        '/v1/resource/upgcxcode/30/02/44791170230.m4s?os=mcdn&sign=abc';
+    const mcdnUrl =
+        'https://xy58.mcdn.bilivideo.cn:8082$origPath';
+    const pcdnMirror =
+        'https://b-baaa45.edge.mountaintoys.cn/upgcxcode/30/02/44791170230.m4s?os=mcdn&sign=abc';
+    // CdnRetry 只接受同 path 的原始 mirrors（避免不同文件混用），且最多尝试候选数/2次
+    final r = CdnRetry(mcdnUrl, null, [mcdnUrl, pcdnMirror], const []);
+    expect(r.advance('HTTP error 403'), isTrue);
+    // HTTP 403 不含 tcp:// 时 matches() 放行（target==null），同文件名的备用地址可切换
+    expect(r.video, pcdnMirror);
+
+    const origUpgcx =
+        'https://b-baaa45.edge.mountaintoys.cn:4483/upgcxcode/30/02/44791170230.m4s?os=mcdn&sign=abc';
+    const altUpgcx =
+        'https://b-baaa99.edge.mountaintoys.cn:4483/upgcxcode/30/02/44791170230.m4s?os=mcdn&sign=abc';
+    final r2 = CdnRetry(origUpgcx, null, [origUpgcx, altUpgcx], const []);
+    expect(r2.advance(''), isTrue);
+    expect(r2.video, altUpgcx);
+    // 不会改到 upos 域名上
+    expect(r2.video.contains('upos-'), isFalse);
+  });
 }
