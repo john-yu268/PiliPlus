@@ -697,6 +697,9 @@ class VideoDetailController extends GetxController
         );
         _audioMirrors = firstAudio.playUrls;
         audioUrl = VideoUtils.getCdnUrl(_audioMirrors, isAudio: true);
+      } else {
+        _audioMirrors = const [];
+        audioUrl = null;
       }
     }
 
@@ -809,13 +812,18 @@ class VideoDetailController extends GetxController
   /// 解锁流使用 PlayViewUnite 同源音轨（粉版 UA + 空 Referer），
   /// 普通 HTTP 流使用备份的原 HTTP 音轨（PC UA + bilibili Referer），确保音画鉴权一致。
   List<AudioItem>? _audioListFor(bool isUnlockVideo) {
-    if (isUnlockVideo) return data.dash?.audio;
+    if (isUnlockVideo) {
+      final unlockAudio =
+          data.dash?.audio?.where((a) => a.isUnlockStream).toList() ??
+          const <AudioItem>[];
+      return unlockAudio.isNotEmpty ? unlockAudio : data.dash?.audio;
+    }
     final backups = data.httpAudioBackups;
-    if (backups == null || backups.isEmpty) return data.dash?.audio;
+    if (backups == null) return data.dash?.audio;
     final all = <AudioItem>[
       for (final list in backups.values) ...list,
     ]..sort((a, b) => b.id.compareTo(a.id));
-    return all.isEmpty ? data.dash?.audio : all;
+    return all;
   }
 
   Future<void> _supplementVideoQualities() async {
