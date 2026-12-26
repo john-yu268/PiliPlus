@@ -72,7 +72,7 @@ abstract final class QualityUnlockService {
       var accessKey = await getAccessKey(account);
       if (accessKey == null || accessKey.isEmpty) return false;
 
-      var first = await _fetchUnlockedStreams(
+      var r1 = await _fetchUnlockedStreams(
         accessKey,
         account.buvid,
         aid: aid,
@@ -81,14 +81,12 @@ abstract final class QualityUnlockService {
         qn: 125,
       );
 
-      // 只有明确鉴权失败（gRPC status 非 0 / HTTP 401 等返回 null）才刷新一次 token 重试。
-      // 注意：若源本身最高只有 1080P(80)，first 非空但没有 >=116 流，属于正常情况，绝不刷新 token！
-      if (first == null) {
+      if (r1.authError) {
         final newKey = await getAccessKey(account, forceRefresh: true);
-        if (newKey != null && newKey.isNotEmpty && newKey != accessKey) {
+        if (newKey != null && newKey.isNotEmpty) {
           accessKey = newKey;
           await Future<void>.delayed(const Duration(milliseconds: 300));
-          first = await _fetchUnlockedStreams(
+          r1 = await _fetchUnlockedStreams(
             accessKey,
             account.buvid,
             aid: aid,
@@ -99,11 +97,10 @@ abstract final class QualityUnlockService {
         }
       }
 
-      final allStreams = <UnlockedVideoStream>[...?first];
-      // 再拉一次 qn=116 补齐多档位（间隔 300ms，参数除 qn 外一致）
-      if (allStreams.isNotEmpty) {
+      final allStreams = <UnlockedVideoStream>[...r1.streams];
+      if (!r1.authError && allStreams.isNotEmpty) {
         await Future<void>.delayed(const Duration(milliseconds: 300));
-        final second = await _fetchUnlockedStreams(
+        final r2 = await _fetchUnlockedStreams(
           accessKey,
           account.buvid,
           aid: aid,
@@ -111,16 +108,16 @@ abstract final class QualityUnlockService {
           bvid: bvid,
           qn: 116,
         );
-        if (second != null) allStreams.addAll(second);
+        allStreams.addAll(r2.streams);
       }
-
       return PlayViewUniteCodec.mergeIntoPlayUrl(data, allStreams);
     } catch (_) {
       return false;
     }
   }
 
-  static Future<List<UnlockedVideoStream>?> _fetchUnlockedStreams(
+  static Future<({List<UnlockedVideoStream> streams, bool authError})>
+  _fetchUnlockedStreams(
     String accessKey,
     String buvid, {
     required int aid,
@@ -145,7 +142,6 @@ abstract final class QualityUnlockService {
         'x-bili-network-bin': PinkGrpcHeaders.buildNetwork(),
         'user-agent': PlayViewUniteCodec.pinkUa,
       };
-      // 不传 grpc-encoding: gzip（flag=0 未压缩帧）
       final res = await _grpcDio.post<List<int>>(
         _playViewUniteUrl,
         data: frame,
@@ -155,19 +151,24 @@ abstract final class QualityUnlockService {
           contentType: 'application/grpc',
         ),
       );
-      final grpcStatus =
-          res.headers.value('grpc-status') ?? res.headers.value('Grpc-Status');
+      final grpcStatus = res.headers.value('grpc-status');
+      final httpStatus = res.statusCode ?? 200;
+      final hasAuthError = httpStatus == 401 ||
+          httpStatus == 403 ||
+          (grpcStatus != null && grpcStatus != '0');
+      if (hasAuthError) return (streams: const <UnlockedVideoStream>[], authError: true);
       final bytes = res.data;
-      if (bytes == null || bytes.isEmpty) return null;
-      if (grpcStatus != null && grpcStatus.isNotEmpty && grpcStatus != '0') {
-        return null;
-      }
+      if (bytes == null || bytes.isEmpty) return (streams: const <UnlockedVideoStream>[], authError: false);
       final streams = PlayViewUniteCodec.parseVideoStreams(
         bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
       );
-      return streams.isEmpty ? null : streams;
-    } catch (_) {
-      return null;
+      return (streams: streams, authError: false);
+    } catch (e) {
+      if (e is DioException &&
+          (e.response?.statusCode == 401 || e.response?.statusCode == 403)) {
+        return (streams: const <UnlockedVideoStream>[], authError: true);
+      }
+      return (streams: const <UnlockedVideoStream>[], authError: false);
     }
   }
 

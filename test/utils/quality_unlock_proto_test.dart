@@ -46,7 +46,7 @@ void main() {
 
     // 检查 fnval=4048 的 tag(0x28) + varint(4048=0xB0 0x1F) 存在
     final fnvalSeq = _varintBytes(4048);
-    expect(fnvalSeq, [0xB0, 0x1F]);
+    expect(fnvalSeq, [0xD0, 0x1F]);
     var foundFnval = false;
     for (var i = 0; i < bytes.length - 3; i++) {
       if (bytes[i] == 0x28 &&

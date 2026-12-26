@@ -53,7 +53,7 @@ void main() {
         cosov,
         akamai,
       ], defaultCDNService: CDNService.baseUrl),
-      mcdn,
+      Uri.parse(mcdn).replace(port: 443).toString(),
     );
     expect(
       VideoUtils.getCdnUrl([
@@ -138,7 +138,7 @@ void main() {
     );
     // 即便在 baseUrl / backupUrl 等未走 akamai 特判的分支命中 akamai 原始镜像匹配，
     // akamai 自身的签名地址在非 4483 端口下也不会被 _normalizePort 改动（除更换 host 外）
-    final akamai4483 = akamai.replace('.net/', '.net:4483/');
+    final akamai4483 = akamai.replaceFirst('.net/', '.net:4483/');
     expect(
       VideoUtils.getCdnUrl([akamai4483], defaultCDNService: CDNService.akamai),
       akamai4483,
