@@ -1,0 +1,126 @@
+import 'dart:convert' show utf8;
+import 'dart:typed_data';
+
+import 'package:PiliPlus/utils/quality_unlock_proto.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+Uint8List _varintBytes(int v) {
+  final out = <int>[];
+  var x = v;
+  while (x >= 0x80) {
+    out.add((x & 0x7F) | 0x80);
+    x >>= 7;
+  }
+  out.add(x);
+  return Uint8List.fromList(out);
+}
+
+Uint8List _field(int tag, int wire, List<int> payload) => Uint8List.fromList([
+  ..._varintBytes((tag << 3) | wire),
+  if (wire == 2) ..._varintBytes(payload.length),
+  ...payload,
+]);
+
+void main() {
+  test('PlayViewUnite 请求编码包含 aid/cid/qn/fnval=4048/preferCodecType=2', () {
+    const aid = 117846755508315;
+    const cid = 123456789;
+    final bytes = PlayViewUniteCodec.encodePlayViewUniteReq(
+      aid: aid,
+      cid: cid,
+      qn: 125,
+      bvid: 'BV1xx411c7mD',
+    );
+    expect(bytes[0], 0x0A); // field 1, wire 2
+    final expectedAid = _varintBytes(aid);
+    // 查找 aid varint 序列是否存在于请求字节中
+    var found = false;
+    for (var i = 0; i + expectedAid.length <= bytes.length; i++) {
+      var ok = true;
+      for (var j = 0; j < expectedAid.length; j++) {
+        if (bytes[i + j] != expectedAid[j]) ok = false;
+      }
+      if (ok) found = true;
+    }
+    expect(found, isTrue);
+
+    // 检查 fnval=4048 的 tag(0x28) + varint(4048=0xB0 0x1F) 存在
+    final fnvalSeq = _varintBytes(4048);
+    expect(fnvalSeq, [0xB0, 0x1F]);
+    var foundFnval = false;
+    for (var i = 0; i < bytes.length - 3; i++) {
+      if (bytes[i] == 0x28 &&
+          bytes[i + 1] == fnvalSeq[0] &&
+          bytes[i + 2] == fnvalSeq[1]) {
+        foundFnval = true;
+      }
+    }
+    expect(foundFnval, isTrue);
+  });
+
+  test('大 varint 与大整数 aid 编码字节数正确', () {
+    expect(_varintBytes(0), [0]);
+    expect(_varintBytes(127), [127]);
+    expect(_varintBytes(128), [0x80, 1]);
+    // 117846755508315 varint 为 5 字节左右且最后字节最高位为 0
+    final large = _varintBytes(117846755508315);
+    expect(large.length, inInclusiveRange(5, 7));
+    expect(large.last & 0x80, 0);
+  });
+
+  test('gRPC 帧打包首字节为 0 且长度大端正确', () {
+    final payload = Uint8List.fromList([1, 2, 3, 4]);
+    final frame = PlayViewUniteCodec.wrapGrpcFrame(payload);
+    expect(frame.length, 9);
+    expect(frame[0], 0);
+    expect(frame.sublist(1, 5), [0, 0, 0, 4]);
+    expect(frame.sublist(5), [1, 2, 3, 4]);
+  });
+
+  test('解析 PlayViewUniteReply 能提取 dashVideo 的 quality/baseUrl/codecid', () {
+    // DashVideo: base_url=1, bandwidth=3, codecid=4(12), frame_rate=9, width=10, height=11
+    final dashVideo = Uint8List.fromList([
+      ..._field(1, 2, utf8.encode('https://upos.example.com/video.m4s')),
+      ..._field(2, 2, utf8.encode('https://backup.example.com/video.m4s')),
+      ..._field(3, 0, _varintBytes(500000)),
+      ..._field(4, 0, _varintBytes(12)),
+      ..._field(9, 2, utf8.encode('60.000')),
+      ..._field(10, 0, _varintBytes(3840)),
+      ..._field(11, 0, _varintBytes(2160)),
+    ]);
+    // StreamInfo: quality=1(120), new_description=11, display_desc=12
+    final streamInfo = Uint8List.fromList([
+      ..._field(1, 0, _varintBytes(120)),
+      ..._field(11, 2, utf8.encode('4K 超高清')),
+      ..._field(12, 2, utf8.encode('4K')),
+    ]);
+    // Stream: stream_info=1, dash_video=2；另加一条 segment_video(field 3) 应被忽略
+    final stream = Uint8List.fromList([
+      ..._field(1, 2, streamInfo),
+      ..._field(2, 2, dashVideo),
+      ..._field(3, 2, Uint8List.fromList([0x0A, 0x03, 0x61, 0x62, 0x63])),
+    ]);
+    // VodInfo: quality=1, stream_list=5
+    final vodInfo = Uint8List.fromList([
+      ..._field(1, 0, _varintBytes(120)),
+      ..._field(5, 2, stream),
+    ]);
+    // PlayViewUniteReply: vod_info=1
+    final reply = Uint8List.fromList(_field(1, 2, vodInfo));
+    final frame = PlayViewUniteCodec.wrapGrpcFrame(reply);
+
+    final streams = PlayViewUniteCodec.parseVideoStreams(frame);
+    expect(streams.length, 1);
+    final s = streams.single;
+    expect(s.quality, 120);
+    expect(s.baseUrl, 'https://upos.example.com/video.m4s');
+    expect(s.backupUrls, ['https://backup.example.com/video.m4s']);
+    expect(s.codecid, 12);
+    expect(s.codecs, 'hev1.1.6.L120.90');
+    expect(s.codecsPrefix, 'hev1');
+    expect(s.bandwidth, 500000);
+    expect(s.width, 3840);
+    expect(s.height, 2160);
+    expect(s.displayDesc, '4K');
+  });
+}

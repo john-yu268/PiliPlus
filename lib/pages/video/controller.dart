@@ -52,6 +52,7 @@ import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/models/heart_beat_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
+import 'package:PiliPlus/services/quality_unlock_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/connectivity_utils.dart';
 import 'package:PiliPlus/utils/extension/nested_scroll_ext.dart';
@@ -113,6 +114,9 @@ class VideoDetailController extends GetxController
 
   /// tabs相关配置
   late TabController tabCtr;
+
+  // 是否已通过官方试看接口合并高画质解锁流（播放时需清空 Referer）
+  bool _unlockedQualityUsed = false;
 
   // 请求返回的视频信息
   late PlayUrlModel data;
@@ -726,6 +730,7 @@ class VideoDetailController extends GetxController
               audioMirrors: audioUrl?.isNotEmpty == true
                   ? _audioMirrors
                   : const [],
+              unlockQuality: _unlockedQualityUsed,
             ),
       seekTo: seek,
       duration: data.timeLength == null
@@ -848,11 +853,28 @@ class VideoDetailController extends GetxController
       preferCodecs = isWiFi ? Pref.preferCodecs : Pref.preferCodecsCellular;
     }
 
+    _unlockedQualityUsed = false;
     final result = await _getVideoUrl(VideoQuality.hdrVivid.code);
 
     if (result case Success(:final response)) {
       data = response;
-      if (data.dash != null) await _supplementVideoQualities();
+      if (data.dash != null) {
+        if (Pref.enableUnlockQuality &&
+            QualityUnlockService.canTryUnlock &&
+            !isFileSource) {
+          try {
+            _unlockedQualityUsed = await QualityUnlockService.mergeUnlockedStreams(
+              data,
+              aid: aid,
+              bvid: bvid,
+              cid: cid.value,
+            );
+          } catch (_) {
+            _unlockedQualityUsed = false;
+          }
+        }
+        await _supplementVideoQualities();
+      }
 
       languages.value = data.language?.items;
       currLang.value = data.curLanguage;

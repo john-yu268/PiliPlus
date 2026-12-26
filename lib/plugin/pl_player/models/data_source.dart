@@ -18,10 +18,12 @@ class NetworkSource extends DataSource {
     required super.audioSource,
     this.videoMirrors = const [],
     this.audioMirrors = const [],
+    this.unlockQuality = false,
   });
 
   final Iterable<String> videoMirrors;
   final Iterable<String> audioMirrors;
+  final bool unlockQuality;
 }
 
 class FileSource extends DataSource {

@@ -951,6 +951,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       audioFilterExtras(volume, map: extras);
     }
     assert(!isLive || seekTo == null);
+    _applyMediaHeader(player, dataSource: dataSource);
     await player.open(
       Media(
         _mediaUrl(dataSource.videoSource, dataSource.audioSource),
@@ -959,6 +960,29 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ),
       play: false,
     );
+    _applyMediaHeader(player, dataSource: dataSource);
+  }
+
+  void _applyMediaHeader(NativePlayer player, {DataSource? dataSource}) {
+    final unlock = dataSource is NetworkSource && dataSource.unlockQuality;
+    // 试看/解锁流的 upos URL 带 https://www.bilibili.com Referer 会 403，无 Referer 则 206。
+    // 通过 onLoadHooks 保证每次 mpv 实际加载该媒体（含重试）前都把 referrer 清空/恢复。
+    player.onLoadHooks.remove(_qualityUnlockHook);
+    if (unlock) {
+      player.onLoadHooks.add(_qualityUnlockHook);
+    }
+    player.setMediaHeader(
+      userAgent: BrowserUa.pc,
+      referer: unlock ? '' : HttpString.baseUrl,
+    );
+    player.setProperty('referrer', unlock ? '' : HttpString.baseUrl);
+  }
+
+  void _qualityUnlockHook() {
+    final player = _videoPlayerController;
+    if (player != null) {
+      player.setProperty('referrer', '');
+    }
   }
 
   String _mediaUrl(String video, String? audio) {
