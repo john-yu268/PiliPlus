@@ -84,14 +84,21 @@ jobs:
 
             - name: Write key
               if: github.event_name == 'workflow_dispatch'
+              env:
+                KS_BASE64: ${{ secrets.SIGN_KEYSTORE_BASE64 }}
+                KS_STORE_PWD: ${{ secrets.KEYSTORE_PASSWORD }}
+                KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+                KS_KEY_PWD: ${{ secrets.KEY_PASSWORD }}
+              shell: bash
               run: |
-                  if [ ! -z "${{ secrets.SIGN_KEYSTORE_BASE64 }}" ]; then
-                    echo "${{ secrets.SIGN_KEYSTORE_BASE64 }}" | base64 --decode > android/app/key.jks
-                    echo storeFile='key.jks' >> android/key.properties
-                    echo storePassword='${{ secrets.KEYSTORE_PASSWORD }}' >> android/key.properties
-                    echo keyAlias='${{ secrets.KEY_ALIAS }}' >> android/key.properties
-                    echo keyPassword='${{ secrets.KEY_PASSWORD }}' >> android/key.properties
-                  fi
+                if [ -n "$KS_BASE64" ]; then
+                  printf '%s' "$KS_BASE64" | base64 --decode > android/app/key.jks
+                  printf 'storeFile=%s\n' "key.jks" > android/key.properties
+                  printf 'storePassword=%s\n' "$KS_STORE_PWD" >> android/key.properties
+                  printf 'keyAlias=%s\n' "$KS_ALIAS" >> android/key.properties
+                  printf 'keyPassword=%s\n' "$KS_KEY_PWD" >> android/key.properties
+                  ls -la android/key.properties android/app/key.jks
+                fi
 
             - name: Set and Extract version
               if: ${{ github.event_name == 'workflow_dispatch' }}
