@@ -329,6 +329,17 @@ class VideoItem extends BaseItem {
 class AudioItem extends BaseItem {
   late String quality;
 
+  AudioItem({
+    required super.id,
+    super.baseUrl,
+    super.backupUrl,
+    super.bandWidth,
+    super.mimeType,
+    super.codecs,
+    super.codecid,
+    String? quality,
+  }) : quality = quality ?? AudioQuality.fromCode(id).desc;
+
   AudioItem.fromJson(Map<String, dynamic> json) : super.fromJson(json) {
     quality = AudioQuality.fromCode(json['id']).desc;
   }

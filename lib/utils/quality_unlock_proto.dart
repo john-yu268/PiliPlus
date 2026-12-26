@@ -63,6 +63,33 @@ class UnlockedVideoStream {
       );
 }
 
+/// 单个音轨（来自 PlayViewUnite 的 dashAudio）。
+/// PlayViewUnite 返回的音轨 URL 按粉版鉴权签发：需粉版 UA + 无 Referer（206）。
+class UnlockedAudioStream {
+  const UnlockedAudioStream({
+    required this.id,
+    required this.baseUrl,
+    required this.backupUrls,
+    required this.bandwidth,
+    required this.codecid,
+  });
+
+  final int id;
+  final String baseUrl;
+  final List<String> backupUrls;
+  final int bandwidth;
+  final int codecid;
+
+  AudioItem toAudioItem() => AudioItem(
+        id: id,
+        baseUrl: baseUrl,
+        backupUrl: backupUrls,
+        bandWidth: bandwidth,
+        codecid: codecid,
+        codecs: 'mp4a.40.2',
+      );
+}
+
 /// 粉版 gRPC 请求头 protobuf 构造。
 abstract final class PinkGrpcHeaders {
   static String buildMetadata({
@@ -158,7 +185,13 @@ abstract final class PlayViewUniteCodec {
 
   /// 解 gRPC 帧并解析出所有 dashVideo 视频轨。
   /// 兼容多帧、flag=0/1 以及传入已解开的原始 protobuf。
-  static List<UnlockedVideoStream> parseVideoStreams(Uint8List data) {
+  static List<UnlockedVideoStream> parseVideoStreams(Uint8List data) =>
+      _parseMessages(data).$1;
+
+  static List<UnlockedAudioStream> parseAudioStreams(Uint8List data) =>
+      _parseMessages(data).$2;
+
+  static (List<UnlockedVideoStream>, List<UnlockedAudioStream>) _parseMessages(Uint8List data) {
     final List<Uint8List> messages;
     if (data.length >= 5 && (data[0] == 0 || data[0] == 1)) {
       messages = [];
@@ -180,11 +213,33 @@ abstract final class PlayViewUniteCodec {
       messages = [data];
     }
 
-    final result = <UnlockedVideoStream>[];
+    final videos = <UnlockedVideoStream>[];
+    final audios = <UnlockedAudioStream>[];
+    final seenAudio = <String>{};
     for (final msg in messages) {
-      result.addAll(parseReplyVideoStreams(msg));
+      videos.addAll(parseReplyVideoStreams(msg));
+      final vodInfo = _firstSubmessage(msg, 1);
+      if (vodInfo != null) {
+        for (final dashAudio in _submessages(vodInfo, 6)) {
+          // DashAudio: 1=id(30280等), 2=baseUrl, 3=backupUrl(可重复), 4=bandwidth
+          final baseUrl = _firstString(dashAudio, 2);
+          if (baseUrl == null || baseUrl.isEmpty) continue;
+          final id = _firstVarint(dashAudio, 1) ?? 0;
+          const codecid = 30250; // PlayViewUnite 此处返回 AAC (mp4a.40.2)
+          if (!seenAudio.add('$id:$codecid')) continue;
+          audios.add(
+            UnlockedAudioStream(
+              id: id,
+              baseUrl: baseUrl,
+              backupUrls: _strings(dashAudio, 3),
+              bandwidth: _firstVarint(dashAudio, 4) ?? 0,
+              codecid: codecid,
+            ),
+          );
+        }
+      }
     }
-    return result;
+    return (videos, audios);
   }
 
   static Uint8List _stripGrpcHeader(Uint8List data) {
@@ -241,8 +296,9 @@ abstract final class PlayViewUniteCodec {
   /// 返回合并后是否确实拿到了 >= 116 的试看高画质流。
   static bool mergeIntoPlayUrl(
     PlayUrlModel data,
-    List<UnlockedVideoStream> streams,
-  ) {
+    List<UnlockedVideoStream> streams, {
+    List<UnlockedAudioStream> audioStreams = const [],
+  }) {
     if (streams.isEmpty) return false;
     final formats = data.supportFormats ??= <FormatItem>[];
     final byQuality = <int, List<UnlockedVideoStream>>{};
@@ -300,7 +356,19 @@ abstract final class PlayViewUniteCodec {
       for (final s in streams) s.quality,
     }.toList()..sort((a, b) => b.compareTo(a));
     data.acceptQuality = qSet;
-    return streams.any((s) => s.quality >= 116);
+
+    if (audioStreams.isNotEmpty) {
+      // 同 id 覆盖为 PlayViewUnite 版本，保证播放器选到对应音轨时使用粉版签名 URL
+      final byId = <int, AudioItem>{};
+      for (final a in dash.audio ?? <AudioItem>[]) {
+        byId[a.id] ??= a;
+      }
+      for (final a in audioStreams) {
+        byId[a.id] = a.toAudioItem();
+      }
+      dash.audio = byId.values.toList()..sort((x, y) => y.id.compareTo(x.id));
+    }
+    return streams.isNotEmpty;
   }
 
   // ---------- protobuf wire helpers ----------

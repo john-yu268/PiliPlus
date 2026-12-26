@@ -31,6 +31,7 @@ import 'package:PiliPlus/plugin/pl_player/models/video_fit_type.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/screenshot_layout.dart';
+import 'package:PiliPlus/utils/quality_unlock_proto.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
@@ -971,16 +972,20 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (unlock) {
       player.onLoadHooks.add(_qualityUnlockHook);
     }
+    // 解锁出的 HDR/4K 流（如 upos-sz-estgoss）校验粉版 UA：浏览器 UA 会返回 403。
+    final ua = unlock ? PlayViewUniteCodec.pinkUa : BrowserUa.pc;
     player.setMediaHeader(
-      userAgent: BrowserUa.pc,
+      userAgent: ua,
       referer: unlock ? '' : HttpString.baseUrl,
     );
+    player.setProperty('user-agent', ua);
     player.setProperty('referrer', unlock ? '' : HttpString.baseUrl);
   }
 
   void _qualityUnlockHook() {
     final player = _videoPlayerController;
     if (player != null) {
+      player.setProperty('user-agent', PlayViewUniteCodec.pinkUa);
       player.setProperty('referrer', '');
     }
   }

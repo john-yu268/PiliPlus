@@ -60,7 +60,8 @@ abstract final class VideoUtils {
     for (final url in urls) {
       last = url;
       if (_mirrorRegex.hasMatch(url)) {
-        final uri = Uri.parse(url);
+        final uri = Uri.tryParse(url);
+        if (uri == null || uri.port > 65535) continue;
         if (uri.queryParameters['os'] == 'mcdn') {
           // upos-sz-mirrorcoso1.bilivideo.com os=mcdn
           mcdnUpgcxcode = url;

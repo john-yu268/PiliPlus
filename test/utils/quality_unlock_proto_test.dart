@@ -1,6 +1,8 @@
 import 'dart:convert' show utf8;
 import 'dart:typed_data';
 
+import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/utils/quality_unlock_proto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -20,6 +22,17 @@ Uint8List _field(int tag, int wire, List<int> payload) => Uint8List.fromList([
   if (wire == 2) ..._varintBytes(payload.length),
   ...payload,
 ]);
+
+PlayUrlModel _makePlayUrlModel() {
+  final dash = Dash(duration: 100);
+  dash.video = [
+    VideoItem(id: 80, baseUrl: 'https://http-video', bandWidth: 500, codecid: 7, quality: VideoQuality.fromCode(80)),
+  ];
+  dash.audio = [
+    AudioItem(id: 30280, baseUrl: 'https://http-audio', bandWidth: 192000, codecid: 0),
+  ];
+  return PlayUrlModel(acceptQuality: [80], supportFormats: [], dash: dash);
+}
 
 void main() {
   test('PlayViewUnite 请求编码包含 aid/cid/qn/fnval=4048/preferCodecType=2', () {
@@ -122,5 +135,30 @@ void main() {
     expect(s.width, 3840);
     expect(s.height, 2160);
     expect(s.displayDesc, '4K');
+  });
+
+  test('合并 125 视频流时覆盖同 id 音轨为 PlayViewUnite 音轨，使音频走粉版签名 URL', () {
+    final model = _makePlayUrlModel();
+    final ok = PlayViewUniteCodec.mergeIntoPlayUrl(
+      model,
+      [
+        const UnlockedVideoStream(
+          quality: 125, baseUrl: 'https://u125', backupUrls: [], bandwidth: 1000,
+          codecid: 12, frameRate: '60.000', width: 1920, height: 1080, format: 'dash',
+          newDescription: 'HDR', displayDesc: 'HDR',
+        ),
+      ],
+      audioStreams: [
+        const UnlockedAudioStream(
+          id: 30280, baseUrl: 'https://pink-audio', backupUrls: ['https://pink-audio-bak'], bandwidth: 104555, codecid: 30250,
+        ),
+      ],
+    );
+    expect(ok, isTrue);
+    expect(model.dash!.video!.any((v) => v.id == 125), isTrue);
+    expect(model.dash!.audio!.length, 1);
+    expect(model.dash!.audio!.first.baseUrl, 'https://pink-audio');
+    expect(model.dash!.audio!.first.bandWidth, 104555);
+    expect(model.acceptQuality, contains(125));
   });
 }

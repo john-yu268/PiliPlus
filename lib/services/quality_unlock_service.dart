@@ -3,6 +3,7 @@ import 'dart:io' show HttpClient;
 import 'dart:typed_data';
 
 import 'package:PiliPlus/http/init.dart';
+import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/utils/accounts.dart';
@@ -63,60 +64,105 @@ abstract final class QualityUnlockService {
     required int aid,
     required String bvid,
     required int cid,
-  }) async {
-    try {
-      if (aid <= 0 || cid <= 0) return false;
-      final account = _loginAccount;
-      if (account == null) return false;
-
-      var accessKey = await getAccessKey(account);
-      if (accessKey == null || accessKey.isEmpty) return false;
-
-      var r1 = await _fetchUnlockedStreams(
-        accessKey,
-        account.buvid,
+  }) =>
+      _mergeUnlockedStreamsImpl(
+        data,
         aid: aid,
-        cid: cid,
         bvid: bvid,
-        qn: 125,
+        cid: cid,
+      ).timeout(
+        const Duration(seconds: 4),
+        onTimeout: () {
+          logger.w('画质解锁整体超时(4s)，本次回退原 HTTP 流');
+          return false;
+        },
       );
 
-      if (r1.authError) {
-        final newKey = await getAccessKey(account, forceRefresh: true);
-        if (newKey != null && newKey.isNotEmpty) {
-          accessKey = newKey;
-          await Future<void>.delayed(const Duration(milliseconds: 300));
-          r1 = await _fetchUnlockedStreams(
-            accessKey,
-            account.buvid,
-            aid: aid,
-            cid: cid,
-            bvid: bvid,
-            qn: 125,
-          );
-        }
+  static Future<bool> _mergeUnlockedStreamsImpl(
+    PlayUrlModel data, {
+    required int aid,
+    required String bvid,
+    required int cid,
+  }) async {
+    try {
+      if (aid <= 0 || cid <= 0) {
+        logger.w('画质解锁跳过: aid/cid 无效 aid=$aid cid=$cid');
+        return false;
+      }
+      final account = _loginAccount;
+      if (account == null) {
+        logger.w('画质解锁跳过: 未登录');
+        return false;
       }
 
-      final allStreams = <UnlockedVideoStream>[...r1.streams];
-      if (!r1.authError && allStreams.isNotEmpty) {
-        await Future<void>.delayed(const Duration(milliseconds: 300));
+      final buvid = account.buvid;
+      // 优先使用 PiliPlus 登录时已获取的 App accessKey（粉版 key），TV 扫码授权作为兜底
+      final keys = <String>[];
+      final directAk = account.accessKey;
+      if (directAk != null && directAk.isNotEmpty) keys.add(directAk);
+
+      final cachedAk = _readCache()?['accessKey'] as String?;
+      if (cachedAk != null && cachedAk.isNotEmpty && !keys.contains(cachedAk)) {
+        keys.add(cachedAk);
+      }
+
+      for (var attempt = 0; attempt < keys.length + 1; attempt++) {
+        String? accessKey = attempt < keys.length ? keys[attempt] : null;
+        if (accessKey == null) {
+          accessKey = await getAccessKey(account, forceRefresh: true);
+        }
+        if (accessKey == null || accessKey.isEmpty) continue;
+
+        final r1 = await _fetchUnlockedStreams(
+          accessKey,
+          buvid,
+          aid: aid,
+          cid: cid,
+          bvid: bvid,
+          qn: 125,
+        );
+        if (r1.authError) {
+          logger.w('画质解锁第 $attempt 次返回鉴权错误，尝试刷新 key');
+          continue;
+        }
+        if (r1.streams.isEmpty) {
+          logger.w('画质解锁第 $attempt 把 key 未返回流，尝试下一把 key');
+          continue;
+        }
+
+        final allStreams = <UnlockedVideoStream>[...r1.streams];
+        final allAudios = <UnlockedAudioStream>[...r1.audios];
+        await Future<void>.delayed(const Duration(milliseconds: 250));
         final r2 = await _fetchUnlockedStreams(
           accessKey,
-          account.buvid,
+          buvid,
           aid: aid,
           cid: cid,
           bvid: bvid,
           qn: 116,
         );
         allStreams.addAll(r2.streams);
+        if (allAudios.isEmpty) allAudios.addAll(r2.audios);
+
+        final merged = PlayViewUniteCodec.mergeIntoPlayUrl(
+          data,
+          allStreams,
+          audioStreams: allAudios,
+        );
+        logger.w(
+          '画质解锁合并结果: $merged, 流画质=${allStreams.map((e) => '${e.quality}/${e.codecid}').toSet().toList()}',
+          
+        );
+        return merged;
       }
-      return PlayViewUniteCodec.mergeIntoPlayUrl(data, allStreams);
-    } catch (_) {
+      return false;
+    } catch (e, st) {
+      logger.e('画质解锁异常: $e\n$st');
       return false;
     }
   }
 
-  static Future<({List<UnlockedVideoStream> streams, bool authError})>
+  static Future<({List<UnlockedVideoStream> streams, List<UnlockedAudioStream> audios, bool authError})>
   _fetchUnlockedStreams(
     String accessKey,
     String buvid, {
@@ -156,19 +202,20 @@ abstract final class QualityUnlockService {
       final hasAuthError = httpStatus == 401 ||
           httpStatus == 403 ||
           (grpcStatus != null && grpcStatus != '0');
-      if (hasAuthError) return (streams: const <UnlockedVideoStream>[], authError: true);
+      if (hasAuthError) return (streams: const <UnlockedVideoStream>[], audios: const <UnlockedAudioStream>[], authError: true);
       final bytes = res.data;
-      if (bytes == null || bytes.isEmpty) return (streams: const <UnlockedVideoStream>[], authError: false);
-      final streams = PlayViewUniteCodec.parseVideoStreams(
-        bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
-      );
-      return (streams: streams, authError: false);
+      if (bytes == null || bytes.isEmpty) return (streams: const <UnlockedVideoStream>[], audios: const <UnlockedAudioStream>[], authError: false);
+      final raw = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+      final streams = PlayViewUniteCodec.parseVideoStreams(raw);
+      final audios = PlayViewUniteCodec.parseAudioStreams(raw);
+      return (streams: streams, audios: audios, authError: false);
     } catch (e) {
+      logger.w('画质解锁请求异常 qn=$qn: $e');
       if (e is DioException &&
           (e.response?.statusCode == 401 || e.response?.statusCode == 403)) {
-        return (streams: const <UnlockedVideoStream>[], authError: true);
+        return (streams: const <UnlockedVideoStream>[], audios: const <UnlockedAudioStream>[], authError: true);
       }
-      return (streams: const <UnlockedVideoStream>[], authError: false);
+      return (streams: const <UnlockedVideoStream>[], audios: const <UnlockedAudioStream>[], authError: false);
     }
   }
 
