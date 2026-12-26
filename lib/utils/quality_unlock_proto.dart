@@ -1,4 +1,5 @@
-import 'dart:convert' show GZipCodec, base64, utf8;
+import 'dart:convert' show base64, utf8;
+import 'dart:io' show gzip;
 import 'dart:typed_data';
 
 import 'package:PiliPlus/grpc/bilibili/metadata.pb.dart';
@@ -198,7 +199,7 @@ abstract final class PlayViewUniteCodec {
   }
 
   static Uint8List _gunzip(Uint8List bytes) {
-    return Uint8List.fromList(const GZipCodec().decode(bytes));
+    return Uint8List.fromList(gzip.decode(bytes));
   }
 
   /// 解析 PlayViewUniteReply：field 1 vod_info -> field 5 stream_list -> field 2 dash_video。
