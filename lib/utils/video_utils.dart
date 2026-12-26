@@ -39,7 +39,7 @@ abstract final class VideoUtils {
     defaultCDNService ??= cdnService;
 
     if (defaultCDNService == CDNService.baseUrl) {
-      return urls.first;
+      return _normalizePort(urls.first);
     }
 
     if (defaultCDNService == CDNService.akamai &&
@@ -67,7 +67,7 @@ abstract final class VideoUtils {
         } else {
           if (defaultCDNService == CDNService.backupUrl ||
               (isAudio && disableAudioCDN)) {
-            return url;
+            return _normalizePort(url);
           }
           return uri
               .replace(host: defaultCDNService.host, port: 443)
@@ -81,7 +81,7 @@ abstract final class VideoUtils {
       }
 
       // upos-\w*-302.* & bcache & mcdn host but upgcxcode path
-      if (url.contains('/upgcxcode/')) {
+      if (Uri.tryParse(url)?.path.startsWith('/upgcxcode/') == true) {
         mcdnUpgcxcode = url;
         continue;
       }
@@ -91,9 +91,9 @@ abstract final class VideoUtils {
         final uri = Uri.parse(url);
         final hostname =
             uri.queryParameters['xy_usource'] ?? defaultCDNService.host;
-        return uri
-            .replace(scheme: 'https', host: hostname, port: 443)
-            .toString();
+        return _normalizePort(
+          uri.replace(scheme: 'https', host: hostname, port: 443).toString(),
+        );
       }
 
       if (kDebugMode) {
@@ -101,20 +101,30 @@ abstract final class VideoUtils {
       }
     }
 
-    return mcdnUpgcxcode == null
-        ? mcdnTf == null
-              ? last
-              : Uri(
-                  scheme: 'https',
-                  host: _proxyTf,
-                  queryParameters: {'url': mcdnTf},
-                ).toString()
-        : Uri.parse(mcdnUpgcxcode)
-              .replace(
-                host: defaultCDNService.host ?? CDNService.ali.host,
-                port: 443,
-              )
-              .toString();
+    return _normalizePort(
+      mcdnUpgcxcode == null
+          ? mcdnTf == null
+                ? last
+                : Uri(
+                    scheme: 'https',
+                    host: _proxyTf,
+                    queryParameters: {'url': mcdnTf},
+                  ).toString()
+          : Uri.parse(mcdnUpgcxcode)
+                .replace(
+                  host: defaultCDNService.host ?? CDNService.ali.host,
+                  port: 443,
+                )
+                .toString(),
+    );
+  }
+
+  static String _normalizePort(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri != null && uri.port == 4483) {
+      return uri.replace(scheme: 'https', port: 443).toString();
+    }
+    return url;
   }
 
   static String getLiveCdnUrl(CodecItem e, {int index = 0}) {
