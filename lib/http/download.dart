@@ -117,13 +117,16 @@ abstract final class DownloadHttp {
         );
         final videoUrl = VideoUtils.getCdnUrl(videoDash.playUrls);
 
-        entry
-          ..typeTag = targetQuality.toString()
-          ..videoQuality = targetQuality
-          ..preferedVideoQuality = targetQuality
-          ..qualityPithyDescription =
+        // 实际选中的画质只写入 typeTag / videoQuality（及清晰度描述），不改写
+        // preferedVideoQuality：它必须保留用户最初请求的画质，否则解锁流首次合并
+        // 失败回退到低画质后，重试会一直按低画质去合并/选轨。
+        applySelectedVideoQuality(
+          entry,
+          targetQuality: targetQuality,
+          description:
               targetFormat.displayDesc ??
-              VideoQuality.fromCode(targetQuality).shortDesc;
+              VideoQuality.fromCode(targetQuality).shortDesc,
+        );
 
         Type2File? audioFile;
         final preferAudioQa = entry.preferedAudioQuality ?? Pref.defaultAudioQa;
@@ -138,8 +141,8 @@ abstract final class DownloadHttp {
             preferAudioQa,
           );
 
+          // 同视频：preferedAudioQuality 保留用户偏好，audioQuality 记录本次实际音轨。
           entry
-            ..preferedAudioQuality = audioDash.id
             ..audioQuality = audioDash.id
             ..audioQualityPithyDescription = audioDash.quality;
 
@@ -228,12 +231,12 @@ abstract final class DownloadHttp {
         final int targetVideoQa =
             formatItem?.quality ?? VideoQuality.clear480.code;
 
-        entry
-          ..mediaType = 1
-          ..typeTag = targetVideoQa.toString()
-          ..videoQuality = targetVideoQa
-          ..preferedVideoQuality = targetVideoQa
-          ..qualityPithyDescription = description;
+        entry.mediaType = 1;
+        applySelectedVideoQuality(
+          entry,
+          targetQuality: targetVideoQa,
+          description: description,
+        );
 
         final List<Type1PlayerCodecConfig> playerCodecConfigList = [
           Type1PlayerCodecConfig(
@@ -248,7 +251,7 @@ abstract final class DownloadHttp {
 
         return Type1(
           from: pageData?.from ?? ep?.from,
-          quality: entry.preferedVideoQuality,
+          quality: targetVideoQa,
           typeTag: entry.typeTag,
           description: description,
           playerCodecConfigList: playerCodecConfigList,
@@ -273,5 +276,21 @@ abstract final class DownloadHttp {
     } else {
       throw res.toString();
     }
+  }
+
+  /// 把本次实际选中的画质写入 entry（typeTag / videoQuality / 清晰度描述）。
+  /// 注意：不改写 entry.preferedVideoQuality —— 它始终保留用户最初请求的画质（如 125 HDR）。
+  /// 解锁流首次合并失败会回退到低画质（如 80），若把偏好改成低画质并持久化，
+  /// 重试时 getVideoUrl 就会永远按低画质去合并/选轨；而实际下载画质由 typeTag 记录，
+  /// 离线播放按 typeTag 目录找文件，与 preferedVideoQuality 无关。
+  static void applySelectedVideoQuality(
+    BiliDownloadEntryInfo entry, {
+    required int targetQuality,
+    required String description,
+  }) {
+    entry
+      ..typeTag = targetQuality.toString()
+      ..videoQuality = targetQuality
+      ..qualityPithyDescription = description;
   }
 }

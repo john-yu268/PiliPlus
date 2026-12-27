@@ -624,20 +624,28 @@ class DownloadService extends GetxService {
       final noSegmentBefore = entry.segments == null;
       final noVolumeBefore = entry.volume == null;
 
-      final qaBefore = entry.preferedVideoQuality;
+      // 实际下载画质由 typeTag/videoQuality 记录；preferedVideoQuality 保持用户请求值，
+      // 解锁流首次合并失败回退低画质后，重试仍能按用户原始画质重新合并/选轨。
+      final prevTypeTag = entry.typeTag;
       final mediaFileInfo = await DownloadHttp.getVideoUrl(
         entry: entry,
         ep: entry.ep,
         source: entry.source,
         pageData: entry.pageData,
       );
-      if (qaBefore != entry.preferedVideoQuality) waitDownloadQueue.refresh();
+      if (prevTypeTag != entry.typeTag) waitDownloadQueue.refresh();
 
       // pgc segments, volume
       if ((noSegmentBefore && entry.segments != null) ||
           (noVolumeBefore && entry.volume != null)) {
         await _updateBiliDownloadEntryJson(entry);
       }
+
+      // 每个 entry 目录只保留本次实际画质（typeTag）的子目录：其它纯数字命名的画质目录
+      // 都是回退/旧版本残留的分片（如上次回退到 80 留下的 80/），清掉避免占用空间，
+      // 也保证换回高画质时从干净目录开始，不会把旧画质分片当成本次画质的续传数据。
+      // 当前画质目录不动，同一画质内仍可正常断点续传。
+      await cleanStaleQualityDirs(entry.entryDirPath, entry.typeTag);
 
       final videoDir = Directory(path.join(entry.entryDirPath, entry.typeTag));
       if (!videoDir.existsSync()) {
@@ -707,6 +715,35 @@ class DownloadService extends GetxService {
   Future<void> _updateBiliDownloadEntryJson(BiliDownloadEntryInfo entry) {
     final entryJsonFile = File(path.join(entry.entryDirPath, _entryFile));
     return entryJsonFile.writeAsString(jsonEncode(entry.toJson()));
+  }
+
+  /// 清理 [entryDirPath] 下除 [currentTypeTag] 外的其它纯数字命名画质子目录。
+  /// 只处理纯数字目录（画质码，如 80/116/125），不会碰 subtitles/、entry.json 等；
+  /// 当前画质目录保留，保证同一画质内续传。返回被删除的目录名。
+  static Future<List<String>> cleanStaleQualityDirs(
+    String entryDirPath,
+    String? currentTypeTag,
+  ) async {
+    final deleted = <String>[];
+    final dir = Directory(entryDirPath);
+    if (!dir.existsSync()) return deleted;
+    await for (final entity in dir.list(followLinks: false)) {
+      if (entity is! Directory) continue;
+      final name = path.basename(entity.path);
+      if (name == currentTypeTag || !isQualityDirName(name)) continue;
+      try {
+        await entity.delete(recursive: true);
+        deleted.add(name);
+      } catch (_) {}
+    }
+    return deleted;
+  }
+
+  /// 画质目录名为纯数字画质码（如 80、116、125）。
+  static bool isQualityDirName(String name) {
+    if (name.isEmpty) return false;
+    final code = int.tryParse(name);
+    return code != null && code >= 0 && code.toString() == name;
   }
 
   void _onReceive(int progress, int total) {
