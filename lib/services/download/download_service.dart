@@ -663,6 +663,7 @@ class DownloadService extends GetxService {
             path: path.join(videoDir.path, PathUtils.videoNameType1),
             onReceiveProgress: _onReceive,
             onDone: _onDone,
+            headers: mediaFileInfo.httpHeader,
           );
           break;
         case Type2 mediaFileInfo:
@@ -671,6 +672,7 @@ class DownloadService extends GetxService {
             path: path.join(videoDir.path, PathUtils.videoNameType2),
             onReceiveProgress: _onReceive,
             onDone: _onDone,
+            headers: mediaFileInfo.videoHttpHeader,
           );
           final audio = mediaFileInfo.audio;
           if (audio != null && audio.isNotEmpty) {
@@ -679,6 +681,7 @@ class DownloadService extends GetxService {
               path: path.join(videoDir.path, PathUtils.audioNameType2),
               onReceiveProgress: null,
               onDone: _onAudioDone,
+              headers: mediaFileInfo.audioHttpHeader,
             );
           }
           late final first = mediaFileInfo.video.first;

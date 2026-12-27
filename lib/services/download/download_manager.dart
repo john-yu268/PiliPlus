@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/utils/extension/file_ext.dart';
+import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/extension/string_ext.dart';
 import 'package:dio/dio.dart';
 
@@ -12,6 +13,7 @@ class DownloadManager {
   final String path;
   final void Function(int, int)? onReceiveProgress;
   final void Function([Object? error]) onDone;
+  final Map<String, String> headers;
 
   DownloadStatus _status = DownloadStatus.downloading;
 
@@ -24,9 +26,13 @@ class DownloadManager {
     required this.path,
     required this.onReceiveProgress,
     required this.onDone,
+    this.headers = const {},
   }) {
     task = _start();
   }
+
+  static Map<String, String> buildRequestHeaders(Map<String, String> headers, int received) =>
+      {'accept-encoding': 'identity', ...headers, 'range': 'bytes=$received-'};
 
   Future<void> _start() async {
     int received;
@@ -61,7 +67,10 @@ class DownloadManager {
       response = await Request.http11Dio.get<ResponseBody>(
         url.http2https,
         options: Options(
-          headers: {'range': 'bytes=$received-'},
+          // range 放最后确保不被外部 headers 覆盖；NoAccount 避免 AccountManager
+          // 注入默认 Referer（??= HttpString.baseUrl）导致解锁流 403 或携带 Cookie。
+          headers: buildRequestHeaders(headers, received),
+          extra: {'account': const NoAccount()},
           responseType: ResponseType.stream,
           validateStatus: (status) =>
               status != null &&
