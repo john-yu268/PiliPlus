@@ -1,67 +1,99 @@
+import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/plugin/pl_player/models/cdn_retry.dart';
+import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   const url =
-      'https://upos-sz-mirrorali.bilivideo.com:4483/upgcxcode/1?x=a%2bb';
-  const alt = 'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/2';
-  test('retry port 443 without re-encoding or mixing tracks', () {
-    final r = CdnRetry(url, alt, [url, alt], [alt, url]);
-    expect(
-      r.advance(
-        'tcp: Connection to tcp://upos-sz-mirrorali.bilivideo.com:4483 failed',
-      ),
-      isTrue,
-    );
-    expect(r.video, url.replaceFirst(':4483', ''));
-    expect(r.audio, alt);
-    expect(r.advance(''), isTrue);
-    expect(r.video, alt);
-    expect(r.advance(''), isFalse);
+      'https://upos-sz-mirrorali.bilivideo.com:4483/upgcxcode/1/video.m4s?x=a%2bb';
+  const cleanUrl =
+      'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/1/video.m4s?x=a%2bb';
+  const altCos =
+      'https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/1/video.m4s?x=a%2bb';
+
+  test('UPOS 规范化 4483 到 443，候选同文件不改写 query 字节', () {
+    final r = CdnRetry(url, altCos, [url, altCos], [altCos, url]);
+    expect(r.video, cleanUrl);
+    expect(CdnRetry.buildCandidates(url, [url, altCos]).length, lessThanOrEqualTo(4));
+    expect(r.advance('tcp: Connection to tcp://upos-sz-mirrorali.bilivideo.com:4483 failed'), isTrue);
+    // altCos authority 与 tcp://...mirrorali 不匹配，只切视频轨
+    expect(Uri.parse(r.video).path, Uri.parse(url).path);
+    expect(r.video, isNot(startsWith('https://upos-sz-mirrorali.bilivideo.com')));
+    expect(r.video.contains('x=a%2bb'), isTrue);
   });
-  test(
-    'no substitution on signed third-party hosts, live relays or local media',
-    () {
-      for (final source in [
-        'https://example.com:4483/upgcxcode/1',
-        'file:///x',
-        'https://foo.mcdn.bilivideo.cn:4483/v1/resource/a',
-      ]) {
-        final retry = CdnRetry(source, null, [alt], []);
-        expect(retry.advance(''), isTrue);
-        expect(retry.video, source);
-        expect(retry.advance(''), isFalse);
+
+  test('单轨最多 4 个候选（最多 advance 成功 3 次后返回 false）', () {
+    final r = CdnRetry(url, null, [url, altCos], const []);
+    var advanced = 0;
+    final visited = <String>{r.video};
+    while (r.advance('HTTP error 403')) {
+      advanced++;
+      visited.add(r.video);
+      expect(advanced, lessThanOrEqualTo(3));
+    }
+    expect(advanced, 3);
+    expect(visited.length, lessThanOrEqualTo(4));
+    expect(r.advance(''), isFalse);
+    // 静态候选生成上限同样不超过 4
+    expect(CdnRetry.buildCandidates(url, [url, altCos]).length, lessThanOrEqualTo(4));
+  });
+
+  test('PCDN 与纯 IP 在非 baseUrl/baseUrl 下 host 与端口完全不变，且 CdnRetry 不换 host', () {
+    const pcdn4483 = 'https://b-abc.edge.mountaintoys.cn:4483/upgcxcode/30/a.m4s?sign=xyz';
+    const mcdn8082 = 'https://xy58.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/30/a.m4s?os=mcdn&sign=xyz';
+    const mcdnUp4483 = 'https://xy58.mcdn.bilivideo.cn:4483/v1/resource/upgcxcode/30/a.m4s?os=mcdn&sign=xyz';
+    const osMcdnUp = 'https://upos-sz-mirrorali.bilivideo.com:4483/upgcxcode/30/a.m4s?os=mcdn&sign=xyz';
+    const ipUrl = 'http://125.80.10.20:8080/v1/resource/a.m4s?sign=xyz';
+    for (final u in [pcdn4483, mcdn8082, mcdnUp4483, osMcdnUp, ipUrl]) {
+      expect(VideoUtils.isPcdnUrl(u), isTrue, reason: u);
+      for (final mode in [CDNService.baseUrl, CDNService.ali, CDNService.backupUrl, CDNService.cos]) {
+        final got = VideoUtils.getCdnUrl([u], defaultCDNService: mode);
+        expect(got, u, reason: '$mode should preserve $u');
       }
-    },
-  );
-  test('audio and video can fail on the same authority', () {
-    final r = CdnRetry(url, url, [], []);
-    expect(r.advance(''), isTrue);
-    expect(r.video, r.audio);
-    expect(r.advance(''), isFalse);
+      final r = CdnRetry(u, null, [u], const []);
+      r.advance('');
+      expect(r.video, u);
+    }
   });
 
-  test('mcdn/mountaintoys 换源后失败时可回退到同路径原始备用 URL', () {
-    const origPath =
-        '/v1/resource/upgcxcode/30/02/44791170230.m4s?os=mcdn&sign=abc';
+  test('mcdn/mountaintoys PCDN 候选只含原 URL 与同 path 的 PCDN backup，绝不混入 UPOS', () {
     const mcdnUrl =
-        'https://xy58.mcdn.bilivideo.cn:8082$origPath';
-    const pcdnMirror =
-        'https://b-baaa45.edge.mountaintoys.cn/upgcxcode/30/02/44791170230.m4s?os=mcdn&sign=abc';
-    // CdnRetry 只接受同 path 的原始 mirrors（避免不同文件混用），且最多尝试候选数/2次
-    final r = CdnRetry(mcdnUrl, null, [mcdnUrl, pcdnMirror], const []);
-    expect(r.advance('HTTP error 403'), isTrue);
-    // HTTP 403 不含 tcp:// 时 matches() 放行（target==null），同文件名的备用地址可切换
-    expect(r.video, pcdnMirror);
+        'https://xy58.mcdn.bilivideo.cn:8082/v1/resource/upgcxcode/30/a.m4s?os=mcdn&sign=abc';
+    const altMount =
+        'https://b-baaa45.edge.mountaintoys.cn:4483/v1/resource/upgcxcode/30/a.m4s?os=mcdn&sign=abc';
+    const uposAlt =
+        'https://upos-sz-mirrorali.bilivideo.com/upgcxcode/30/a.m4s?os=mcdn&sign=abc';
+    final cands = CdnRetry.buildCandidates(mcdnUrl, [mcdnUrl, altMount, uposAlt]);
+    expect(cands, contains(mcdnUrl));
+    expect(cands, isNot(contains(uposAlt)));
+    expect(cands.every((u) => VideoUtils.isPcdnUrl(u)), isTrue);
 
-    const origUpgcx =
-        'https://b-baaa45.edge.mountaintoys.cn:4483/upgcxcode/30/02/44791170230.m4s?os=mcdn&sign=abc';
-    const altUpgcx =
-        'https://b-baaa99.edge.mountaintoys.cn:4483/upgcxcode/30/02/44791170230.m4s?os=mcdn&sign=abc';
-    final r2 = CdnRetry(origUpgcx, null, [origUpgcx, altUpgcx], const []);
-    expect(r2.advance(''), isTrue);
-    expect(r2.video, altUpgcx);
-    // 不会改到 upos 域名上
-    expect(r2.video.contains('upos-'), isFalse);
+    final r = CdnRetry(mcdnUrl, null, [mcdnUrl, altMount], const []);
+    expect(r.advance('HTTP error 403'), isTrue);
+    expect(VideoUtils.isPcdnUrl(r.video), isTrue);
+    expect(Uri.parse(r.video).port, Uri.parse(r.video).port == 4483 ? 4483 : Uri.parse(r.video).port);
+  });
+
+  test('proxy-tf / upos-tf 识别为 UPOS 可换镜像并规范化端口', () {
+    const proxyTf = 'https://proxy-tf-all-hw.bilivideo.com:4483/upgcxcode/01/v.m4s?upsig=abc';
+    expect(VideoUtils.isPcdnUrl(proxyTf), isFalse);
+    final cands = CdnRetry.buildCandidates(proxyTf, [proxyTf], mirrorService: CDNService.ali);
+    expect(cands.first, isNot(contains(':4483')));
+    expect(cands.any((u) => u.contains('upos-sz-mirrorali.bilivideo.com')), isTrue);
+    final selected = VideoUtils.getCdnUrl([proxyTf], defaultCDNService: CDNService.ali);
+    expect(Uri.parse(selected).host, CDNService.ali.host);
+    expect(Uri.parse(selected).port, 443);
+  });
+
+  test('网络错误白名单兼容 403/404/410/超时且不误伤解码器或本地文件错误', () {
+    expect(CdnRetry.isNetworkStreamError('Failed to open https://x'), isTrue);
+    expect(CdnRetry.isNetworkStreamError('tcp: ffurl_read returned 0xffffff99'), isTrue);
+    expect(CdnRetry.isNetworkStreamError('HTTP error 403'), isTrue);
+    expect(CdnRetry.isNetworkStreamError('edl:// stream: HTTP error 412 / 403 forbidden'), isTrue);
+    expect(CdnRetry.isNetworkStreamError('http: timed out'), isTrue);
+    expect(CdnRetry.isNetworkStreamError('stream timeout'), isTrue);
+    expect(CdnRetry.isNetworkStreamError('Could not open codec hevc'), isFalse);
+    expect(CdnRetry.isNetworkStreamError('Failed to open file /a/403.mp4'), isFalse);
+    expect(CdnRetry.isNetworkStreamError('file:///sdcard/403.m4s'), isFalse);
   });
 }

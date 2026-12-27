@@ -361,13 +361,21 @@ abstract final class PlayViewUniteCodec {
 
     if (audioStreams.isNotEmpty) {
       // 备份原 HTTP 音轨（按 id 分组），切回非解锁低画质视频时可切回纯 HTTP 音轨以保证同源鉴权
-      final httpBackups = <int, List<AudioItem>>{};
+      final httpBackups = <int, List<AudioItem>>{
+        for (final e in data.httpAudioBackups?.entries ?? const Iterable<MapEntry<int, List<AudioItem>>>.empty())
+          e.key: List<AudioItem>.of(e.value),
+      };
       for (final a in dash.audio ?? <AudioItem>[]) {
         if (!a.isUnlockStream) {
-          (httpBackups[a.id] ??= []).add(a);
+          final list = (httpBackups[a.id] ??= <AudioItem>[]);
+          if (!list.any((x) => x.baseUrl == a.baseUrl)) {
+            list.add(a);
+          }
         }
       }
-      data.httpAudioBackups = httpBackups;
+      if (httpBackups.isNotEmpty) {
+        data.httpAudioBackups = httpBackups;
+      }
 
       // 同 id 覆盖为 PlayViewUnite 版本，保证播放器选到对应音轨时使用粉版签名 URL
       final byId = <int, AudioItem>{};

@@ -64,16 +64,22 @@ abstract final class QualityUnlockService {
     required int aid,
     required String bvid,
     required int cid,
+    int? qn,
+    bool forceRefreshKey = false,
+    int? preferredQn,
   }) =>
       _mergeUnlockedStreamsImpl(
         data,
         aid: aid,
         bvid: bvid,
         cid: cid,
+        qn: qn,
+        forceRefreshKey: forceRefreshKey,
+        preferredQn: preferredQn,
       ).timeout(
-        const Duration(seconds: 4),
+        Duration(seconds: qn == null ? 4 : 8),
         onTimeout: () {
-          logger.w('画质解锁整体超时(4s)，本次回退原 HTTP 流');
+          logger.w('画质解锁整体超时，本次回退原流');
           return false;
         },
       );
@@ -83,6 +89,9 @@ abstract final class QualityUnlockService {
     required int aid,
     required String bvid,
     required int cid,
+    int? qn,
+    bool forceRefreshKey = false,
+    int? preferredQn,
   }) async {
     try {
       if (aid <= 0 || cid <= 0) {
@@ -98,8 +107,14 @@ abstract final class QualityUnlockService {
       final buvid = account.buvid;
       // 优先使用 PiliPlus 登录时已获取的 App accessKey（粉版 key），TV 扫码授权作为兜底
       final keys = <String>[];
+      if (forceRefreshKey) {
+        final freshAk = await getAccessKey(account, forceRefresh: true);
+        if (freshAk != null && freshAk.isNotEmpty) keys.add(freshAk);
+      }
       final directAk = account.accessKey;
-      if (directAk != null && directAk.isNotEmpty) keys.add(directAk);
+      if (directAk != null && directAk.isNotEmpty && !keys.contains(directAk)) {
+        keys.add(directAk);
+      }
 
       final cachedAk = _readCache()?['accessKey'] as String?;
       if (cachedAk != null && cachedAk.isNotEmpty && !keys.contains(cachedAk)) {
@@ -113,42 +128,61 @@ abstract final class QualityUnlockService {
         }
         if (accessKey == null || accessKey.isEmpty) continue;
 
-        final r1 = await _fetchUnlockedStreams(
-          accessKey,
-          buvid,
-          aid: aid,
-          cid: cid,
-          bvid: bvid,
-          qn: 125,
-        );
-        if (r1.authError) {
-          logger.w('画质解锁第 $attempt 次返回鉴权错误，尝试刷新 key');
-          continue;
+        final qnList = <int>[];
+        if (qn != null) {
+          qnList.add(qn);
+        } else {
+          qnList
+            ..add(125)
+            ..add(116);
+          final pq = preferredQn == 129 ? 125 : preferredQn;
+          if (pq != null && pq >= 112 && !qnList.contains(pq)) {
+            qnList.add(pq);
+          }
         }
-        if (r1.streams.isEmpty) {
+
+        final allStreams = <UnlockedVideoStream>[];
+        final allAudios = <UnlockedAudioStream>[];
+        var keyFailed = false;
+        for (var qi = 0; qi < qnList.length; qi++) {
+          if (qi > 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+          }
+          final r = await _fetchUnlockedStreams(
+            accessKey,
+            buvid,
+            aid: aid,
+            cid: cid,
+            bvid: bvid,
+            qn: qnList[qi],
+          );
+          if (r.authError && qi == 0) {
+            logger.w('画质解锁第 $attempt 次返回鉴权错误，尝试刷新 key');
+            keyFailed = true;
+            break;
+          }
+          allStreams.addAll(r.streams);
+          allAudios.addAll(r.audios);
+        }
+        if (keyFailed) continue;
+        if (allStreams.isEmpty) {
           logger.w('画质解锁第 $attempt 把 key 未返回流，尝试下一把 key');
           continue;
         }
-
-        final allStreams = <UnlockedVideoStream>[...r1.streams];
-        final allAudios = <UnlockedAudioStream>[...r1.audios];
-        await Future<void>.delayed(const Duration(milliseconds: 250));
-        final r2 = await _fetchUnlockedStreams(
-          accessKey,
-          buvid,
-          aid: aid,
-          cid: cid,
-          bvid: bvid,
-          qn: 116,
-        );
-        allStreams.addAll(r2.streams);
-        if (allAudios.isEmpty) allAudios.addAll(r2.audios);
 
         final merged = PlayViewUniteCodec.mergeIntoPlayUrl(
           data,
           allStreams,
           audioStreams: allAudios,
         );
+        if (qn != null &&
+            !(data.dash?.video?.any(
+                  (v) => v.id == qn && v.isUnlockStream,
+                ) ??
+                false)) {
+          logger.w('指定 qn=$qn 未在解锁结果中下发');
+          return false;
+        }
         logger.w(
           '画质解锁合并结果: $merged, 流画质=${allStreams.map((e) => '${e.quality}/${e.codecid}').toSet().toList()}',
           

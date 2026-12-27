@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
+import 'package:PiliPlus/services/quality_unlock_service.dart';
 import 'package:PiliPlus/utils/quality_unlock_proto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -171,5 +172,42 @@ void main() {
     final backups = model.httpAudioBackups![30280]!;
     expect(backups.single.baseUrl, 'https://http-audio');
     expect(backups.single.isUnlockStream, isFalse);
+  });
+
+  test('连续两次合并解锁流后 httpAudioBackups 仍保留完整 HTTP 音轨不被覆盖为空', () {
+    final model = _makePlayUrlModel();
+      model.dash!.audio!.add(AudioItem(id: 30232, baseUrl: 'https://http-a32', bandWidth: 96000, codecid: 0));
+    final unlocks = [
+      const UnlockedVideoStream(
+        quality: 116, baseUrl: 'https://u116-a', backupUrls: [], bandwidth: 1000,
+        codecid: 12, frameRate: '60.000', width: 1920, height: 1080, format: 'dash',
+        newDescription: '1080P60', displayDesc: '1080P60',
+      ),
+    ];
+    const uAudios = [
+      UnlockedAudioStream(
+        id: 30280, baseUrl: 'https://pink-a1', backupUrls: [], bandwidth: 192000, codecid: 30250,
+      ),
+    ];
+    expect(PlayViewUniteCodec.mergeIntoPlayUrl(model, unlocks, audioStreams: uAudios), isTrue);
+    expect(model.httpAudioBackups, isNotEmpty);
+    // 第二次合并时 dash.audio 已几乎全是 Unite 音轨，旧实现会把 httpAudioBackups 覆盖成 {}
+    expect(PlayViewUniteCodec.mergeIntoPlayUrl(model, unlocks, audioStreams: uAudios), isTrue);
+    expect(model.httpAudioBackups, isNotEmpty);
+    expect(model.httpAudioBackups![30280]!.single.baseUrl, 'https://http-audio');
+    expect(model.httpAudioBackups![30232]!.single.baseUrl, 'https://http-a32');
+    expect(model.httpAudioBackups!.values.every((l) => l.every((a) => !a.isUnlockStream)), isTrue);
+  });
+
+  test('mergeUnlockedStreams 新增参数为可选，默认调用签名保持兼容', () {
+    // 编译期 tear-off 兼容检查：不带新参数的旧三参数调用方式仍可赋值
+    final Future<bool> Function(
+      PlayUrlModel, {
+      required int aid,
+      required String bvid,
+      required int cid,
+    }) legacyCall = QualityUnlockService.mergeUnlockedStreams;
+    expect(legacyCall, isNotNull);
+    expect(QualityUnlockService.mergeUnlockedStreams, isNotNull);
   });
 }

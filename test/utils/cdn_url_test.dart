@@ -53,7 +53,7 @@ void main() {
         cosov,
         akamai,
       ], defaultCDNService: CDNService.baseUrl),
-      Uri.parse(mcdn).replace(port: 443).toString(),
+      mcdn,
     );
     expect(
       VideoUtils.getCdnUrl([
@@ -88,13 +88,14 @@ void main() {
     expect(Uri.parse(result).port, 443);
   });
 
-  test('os=mcdn 的 upos 签名绑定原 host，不换 host 且将 4483 端口规范化为 443', () {
+  test('os=mcdn 的 upos 签名绑定原 host 与端口，不换 host 也不改端口', () {
     const origin =
         'https://upos-sz-mirrorali.bilivideo.com:4483/upgcxcode/01/audio.m4s'
         '?os=mcdn&upsig=sig&mcdnid=123';
     final result = VideoUtils.getCdnUrl([origin], defaultCDNService: CDNService.coso1);
     expect(Uri.parse(result).host, 'upos-sz-mirrorali.bilivideo.com');
-    expect(Uri.parse(result).port, 443);
+    expect(Uri.parse(result).port, 4483);
+    expect(result, origin);
   });
 
   test('baseUrl 和 backupUrl 直返分支也会将 4483 规范化为 443', () {
@@ -148,17 +149,17 @@ void main() {
       );
       expect(uri.queryParameters['sign'], 'abc');
       expect(uri.queryParameters['upsig'], 'def');
-      expect(uri.port, isNot(4483), reason: '4483 必须规范化为 443，8082 保留');
+      expect(uri.port, 8082, reason: 'mcdn :8082 保留');
       expect(res, isNot(contains('upos-sz-mirrorali')));
     }
-    // 首选 mcdn:8082 时保留 :8082；首选 mountaintoys:4483 时规范化到 443 且 host 不变
+    // 首选 mcdn:8082 时保留 :8082；首选 mountaintoys:4483 时同样保留 :4483 与 host
     expect(
       VideoUtils.getCdnUrl(urls, defaultCDNService: CDNService.ali),
       base8082,
     );
     final mFirst = VideoUtils.getCdnUrl([b1, b2], defaultCDNService: CDNService.ali);
     expect(Uri.parse(mFirst).host, 'b-baaa45.edge.mountaintoys.cn');
-    expect(Uri.parse(mFirst).port, 443);
+    expect(Uri.parse(mFirst).port, 4483);
   });
 
   test('/v1/resource/upgcxcode/ 地址不被错误替换 host 到 UPOS', () {

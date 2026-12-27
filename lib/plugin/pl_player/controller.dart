@@ -160,6 +160,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   CdnRetry? _retry;
   Timer? _retryTimer;
   bool _exhausted = false;
+  bool _exhaustedReported = false;
+  int _retryGen = 0;
+  String _lastErrorText = '';
+  void Function(Duration position, String error)? _onStreamExhausted;
+  VoidCallback? _onStreamHealthy;
+  Timer? _healthyTimer;
+  bool _healthyNotified = false;
 
   Timer? _timer;
 
@@ -733,16 +740,26 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     Volume? volume,
     bool autoFullScreenFlag = false,
     int? rotate,
+    void Function(Duration position, String error)? onStreamExhausted,
+    VoidCallback? onStreamHealthy,
   }) async {
     try {
       _processing = true;
+      _retryGen++;
+      _healthyTimer?.cancel();
+      _healthyNotified = false;
+      _lastErrorText = '';
+      _onStreamExhausted = onStreamExhausted;
+      _onStreamHealthy = onStreamHealthy;
       this.isLive = isLive;
       _videoType = videoType ?? VideoType.ugc;
       this.width = width;
       this.height = height;
       this.dataSource = dataSource;
       _retryTimer?.cancel();
+      _retryTimer = null;
       _exhausted = false;
+      _exhaustedReported = false;
       _retry = !isLive && dataSource is NetworkSource
           ? CdnRetry(
               dataSource.videoSource,
@@ -1012,9 +1029,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   void _scheduleRetry(NativePlayer player, String event) {
     final retry = _retry;
     if (retry == null || _exhausted || _retryTimer?.isActive == true) return;
+    if (event.isNotEmpty) _lastErrorText = event;
+    final gen = _retryGen;
     // mpv emits several errors for one failed open. Let them drain first.
     _retryTimer = Timer(const Duration(milliseconds: 650), () async {
-      if (retry != _retry ||
+      if (gen != _retryGen ||
+          retry != _retry ||
           player != _videoPlayerController ||
           player.current.isEmpty ||
           player.state.playing &&
@@ -1025,16 +1045,34 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (!retry.advance(event)) {
         _exhausted = true;
         isBuffering.value = false;
-        dataStatus.value = DataStatus.error;
-        SmartDialog.showToast('连接视频线路失败，请重载视频或更换 CDN');
+        final exhaustedCb = _onStreamExhausted;
+        if (exhaustedCb != null) {
+          dataStatus.value = DataStatus.loading;
+          if (!_exhaustedReported) {
+            _exhaustedReported = true;
+            exhaustedCb(
+              player.state.position,
+              _lastErrorText.isEmpty ? event : _lastErrorText,
+            );
+          }
+        } else {
+          dataStatus.value = DataStatus.error;
+          SmartDialog.showToast('连接视频线路失败，请重载视频或更换 CDN');
+        }
         return;
       }
       final previous = player.current.last;
+      final nextVideo = retry.video;
+      final nextAudio = retry.audio;
+      // open 调用前同步确认未切流/未手动换画质（open 一旦派发 loadfile 无法撤回）
+      if (gen != _retryGen || retry != _retry || player != _videoPlayerController) {
+        return;
+      }
       try {
         _applyMediaHeader(player, dataSource: dataSource);
         await player.open(
           Media(
-            _mediaUrl(retry.video, retry.audio),
+            _mediaUrl(nextVideo, nextAudio),
             start: player.state.position > Duration.zero
                 ? player.state.position
                 : previous.start,
@@ -1043,21 +1081,42 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           play: true,
         );
       } catch (_) {
-        if (retry == _retry) _scheduleRetry(player, '');
+        if (gen == _retryGen && retry == _retry && player == _videoPlayerController) {
+          _scheduleRetry(player, '');
+        }
       }
     });
   }
 
-  Future<void>? refreshPlayer() {
+  Future<void>? refreshPlayer() async {
     if (dataSource is FileSource) {
-      return null;
+      return;
+    }
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _retryGen++;
+    final gen = _retryGen;
+    _exhausted = false;
+    _exhaustedReported = false;
+    _healthyNotified = false;
+    _lastErrorText = '';
+    final ds = dataSource;
+    if (!isLive && ds is NetworkSource) {
+      _retry = CdnRetry(
+        ds.videoSource,
+        ds.audioSource,
+        ds.videoMirrors,
+        ds.audioMirrors,
+      );
     }
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
       var media = ctr.current.last;
       if (!isLive) media = media.copyWith(start: ctr.state.position);
-      return ctr.open(media, play: true);
+      _applyMediaHeader(ctr, dataSource: dataSource);
+      await ctr.open(media, play: true);
+      if (gen != _retryGen || ctr != _videoPlayerController) return;
+      dataStatus.value = DataStatus.loading;
     }
-    return null;
   }
 
   // 开始播放
@@ -1114,6 +1173,24 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _updateIOSPip(position);
   }
 
+  void _scheduleHealthyNotify(NativePlayer player) {
+    if (_onStreamHealthy == null || _healthyNotified) return;
+    _healthyTimer?.cancel();
+    _healthyTimer = Timer(const Duration(seconds: 2), () {
+      if (_healthyNotified ||
+          player != _videoPlayerController ||
+          _videoPlayerController == null) {
+        return;
+      }
+      if (player.state.playing &&
+          !player.state.buffering &&
+          player.state.position > Duration.zero) {
+        _healthyNotified = true;
+        _onStreamHealthy?.call();
+      }
+    });
+  }
+
   /// 播放事件监听
   void _startListeners(NativePlayer player) {
     assert(_subscriptions == null);
@@ -1122,6 +1199,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       /// playing
       stream.playing.listen((bool playing) {
         if (playing) {
+          _scheduleHealthyNotify(player);
           playerStatus = .playing;
           _stopWakeLockTimer();
           _updatePlaybackState();
@@ -1135,6 +1213,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             }
           }
         } else {
+          _healthyTimer?.cancel();
           playerStatus = .paused;
           _startWakeLockTimer();
           _disableAutoEnterPip();
@@ -1192,6 +1271,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }),
       stream.buffering.listen((bool buffering) {
         isBuffering.value = buffering;
+        if (buffering && !_healthyNotified) _healthyTimer?.cancel();
         if (!playerStatus.isCompleted) {
           _stopWakeLockTimer();
           _updatePlaybackState();
@@ -1221,12 +1301,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           }
           return;
         }
-        if (event.startsWith('tcp: Connection to tcp://') ||
-            event.startsWith("Failed to open https://") ||
-            event.startsWith("Can not open external file https://") ||
-            //tcp: ffurl_read returned 0xdfb9b0bb
-            //tcp: ffurl_read returned 0xffffff99
-            event.startsWith('tcp: ffurl_read returned ')) {
+        if (CdnRetry.isNetworkStreamError(event)) {
           _scheduleRetry(player, event);
         } else if (event.startsWith('Could not open codec')) {
           SmartDialog.showToast('无法加载解码器, $event，可能会切换至软解');
@@ -1249,7 +1324,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 移除事件监听
   void _removeListeners() {
     _retryTimer?.cancel();
+    _retryTimer = null;
+    _retryGen++;
+    _healthyTimer?.cancel();
     _retry = null;
+    _onStreamExhausted = null;
+    _onStreamHealthy = null;
     _subscriptions?.forEach((e) => e.cancel());
     _subscriptions?.clear();
     _subscriptions = null;
@@ -1758,7 +1838,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       IOSPipHelper.dispose();
     }
     _timer?.cancel();
-    // _position.close();
+    _retryTimer?.cancel();
+    _healthyTimer?.cancel();
     // _playerEventSubs?.cancel();
     // _sliderPosition.close();
     // _sliderTempPosition.close();

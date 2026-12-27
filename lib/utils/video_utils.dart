@@ -127,9 +127,37 @@ abstract final class VideoUtils {
         h.endsWith('.mountaintoys.cn');
   }
 
+  static final _uposHostRegex = RegExp(
+    r'^(?:upos|proxy)-[a-z0-9-]+\.(?:bilivideo|akamaized)\.(?:com|net|cn)$',
+  );
+  static final _ipv4Regex = RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$');
+
+  /// 是否为第三方 PCDN 或签名绑定 host:port 的地址（含 os=mcdn、szbdyd、纯 IP、未知域名）。
+  /// 这类地址绝不能换 host 或改端口。proxy-tf-* / upos-tf-* 属于 UPOS 体系，不算 PCDN。
+  static bool isPcdnUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return true;
+    }
+    final host = uri.host.toLowerCase();
+    if (uri.queryParameters['os'] == 'mcdn' ||
+        _isThirdPartyPcdn(host) ||
+        host == 'szbdyd.com' ||
+        host.endsWith('.szbdyd.com') ||
+        host == 'localhost' ||
+        _ipv4Regex.hasMatch(host)) {
+      return true;
+    }
+    if (!uri.path.startsWith('/upgcxcode')) {
+      return true;
+    }
+    return !_uposHostRegex.hasMatch(host);
+  }
+
+  /// 仅非 PCDN 的 UPOS 地址允许将 4483 规范化为 https:443。
   static String _normalizePort(String url) {
     final uri = Uri.tryParse(url);
-    if (uri != null && uri.port == 4483) {
+    if (uri != null && uri.port == 4483 && !isPcdnUrl(url)) {
       return uri.replace(scheme: 'https', port: 443).toString();
     }
     return url;
