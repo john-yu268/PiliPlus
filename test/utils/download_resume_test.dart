@@ -205,9 +205,21 @@ void main() {
       }
     });
 
-    test('received==0：200/206 从头写入，416 仅总长为 0 算完成', () {
+    test('received==0：200 从头写入；206 必须 start==0 否则 reject；416 仅总长为 0 算完成', () {
       expect(act(received: 0, statusCode: 200), DownloadResponseAction.overwrite);
-      expect(act(received: 0, statusCode: 206), DownloadResponseAction.overwrite);
+      expect(act(received: 0, statusCode: 206), DownloadResponseAction.reject);
+      expect(
+        act(received: 0, statusCode: 206, contentRange: 'bytes 0-99/100'),
+        DownloadResponseAction.overwrite,
+      );
+      expect(
+        act(received: 0, statusCode: 206, contentRange: 'bytes 5-99/100'),
+        DownloadResponseAction.reject,
+      );
+      expect(
+        act(received: 0, statusCode: 206, contentRange: 'bytes 0-99/*'),
+        DownloadResponseAction.overwrite,
+      );
       expect(
         act(received: 0, statusCode: 416, contentRange: 'bytes */0'),
         DownloadResponseAction.alreadyComplete,
@@ -480,6 +492,75 @@ void main() {
       expect(res.status, DownloadStatus.failDownload);
       expect(res.error, isA<DioException>());
       expect(file.existsSync(), isFalse);
+    });
+
+    test('received==0 时 206 起点非 0：拒绝写入且不产生脏文件', () async {
+      final file = File(p.join(tmp.path, 'video.m4s'));
+      final server = await _startServer((req, log) async {
+        req.response.statusCode = 206;
+        req.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes 10-19/100');
+        req.response.headers.contentLength = 10;
+        req.response.add(utf8.encode('0123456789'));
+        await req.response.close();
+      });
+      addTearDown(() => server.server.close(force: true));
+      final res = await _runDownload(_urlOf(server.server), file.path);
+      expect(res.status, DownloadStatus.failDownload);
+      expect(res.error, isA<DownloadResumeException>());
+      expect(file.existsSync(), isFalse);
+    });
+
+    test('206 end < total-1 分段响应：自动续拉剩余字节直到完整完成', () async {
+      final file = File(p.join(tmp.path, 'video.m4s'));
+      final server = await _startServer((req, log) async {
+        final range = req.headers.value(HttpHeaders.rangeHeader) ?? '';
+        log.add(range);
+        final start = int.parse(range.substring(6).split('-').first);
+        // 每次最多给 5 字节分段，模拟分段返回
+        final end = (start + 4) < 9 ? (start + 4) : 9;
+        final bytes = utf8.encode('0123456789').sublist(start, end + 1);
+        req.response.statusCode = 206;
+        req.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes $start-$end/10');
+        req.response.headers.contentLength = bytes.length;
+        req.response.add(bytes);
+        await req.response.close();
+      });
+      addTearDown(() => server.server.close(force: true));
+      final res = await _runDownload(_urlOf(server.server), file.path);
+      expect(res.status, DownloadStatus.completed, reason: '${res.error}');
+      expect(await file.readAsString(), '0123456789');
+      expect(server.log, ['bytes=0-', 'bytes=5-']);
+    });
+
+    test('206 响应体被截短（written < end+1）时失败并保留已写有效前缀供续传', () async {
+      final file = File(p.join(tmp.path, 'video.m4s'));
+      var first = true;
+      final server = await _startServer((req, log) async {
+        req.response.statusCode = 206;
+        if (first) {
+          first = false;
+          // 声明 0-9/10 却只写 4 字节后强关，HttpClient 流会抛错或结束，均不得标记 completed
+          req.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes 0-9/10');
+          req.response.headers.contentLength = 4;
+          req.response.add(utf8.encode('0123'));
+          await req.response.close();
+        } else {
+          req.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes 4-9/10');
+          req.response.headers.contentLength = 6;
+          req.response.add(utf8.encode('456789'));
+          await req.response.close();
+        }
+      });
+      addTearDown(() => server.server.close(force: true));
+      final res1 = await _runDownload(_urlOf(server.server), file.path);
+      expect(res1.status, DownloadStatus.failDownload);
+      expect(file.existsSync(), isTrue);
+      final partialLen = await file.length();
+      expect(partialLen, 4);
+      // 下一次重新下载从 4 续传成功拿到完整内容
+      final res2 = await _runDownload(_urlOf(server.server), file.path);
+      expect(res2.status, DownloadStatus.completed, reason: '${res2.error}');
+      expect(await file.readAsString(), '0123456789');
     });
   });
 }

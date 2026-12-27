@@ -120,8 +120,27 @@ class DownloadManager {
     final parsed = parseContentRange(contentRange);
     final serverTotal = parsed?.total ?? serverLength;
 
+    // 所有 206 统一要求 Content-Range 的 start == received（含 received==0 时 start 必须为 0）。
+    if (statusCode == 206) {
+      if (parsed == null || !parsed.isRange) {
+        return DownloadResponseAction.reject;
+      }
+      if (received < 0 || parsed.start != received) {
+        return DownloadResponseAction.reject;
+      }
+      if (parsed.end! < parsed.start!) {
+        return DownloadResponseAction.reject;
+      }
+      if (parsed.total != null && parsed.end! >= parsed.total!) {
+        return DownloadResponseAction.reject;
+      }
+      return received == 0
+          ? DownloadResponseAction.overwrite
+          : DownloadResponseAction.append;
+    }
+
     if (received <= 0) {
-      if (statusCode == 200 || statusCode == 206) {
+      if (statusCode == 200) {
         return DownloadResponseAction.overwrite;
       }
       if (statusCode == 416 && serverTotal == 0) {
@@ -133,22 +152,6 @@ class DownloadManager {
     if (statusCode == 200) {
       // 服务端忽略了 Range：截断本地文件后从头接收这一份完整响应。
       return DownloadResponseAction.overwrite;
-    }
-
-    if (statusCode == 206) {
-      if (parsed == null || !parsed.isRange) {
-        return DownloadResponseAction.reject;
-      }
-      if (parsed.start != received) {
-        return DownloadResponseAction.reject;
-      }
-      if (parsed.end! < parsed.start!) {
-        return DownloadResponseAction.reject;
-      }
-      if (parsed.total != null && parsed.end! >= parsed.total!) {
-        return DownloadResponseAction.reject;
-      }
-      return DownloadResponseAction.append;
     }
 
     if (statusCode == 416) {
@@ -185,6 +188,7 @@ class DownloadManager {
 
     // 416 且本地长度与服务端总长度不符时，最多截断重下一次，避免死循环。
     var restarted = false;
+    var partialRangeRounds = 0;
     while (true) {
       final received = await file.length();
 
@@ -279,6 +283,9 @@ class DownloadManager {
       }
 
       var written = startOffset;
+      final parsedRange = parseContentRange(contentRange);
+      final expectedEnd = statusCode == 206 ? parsedRange?.end : null;
+      final serverTotal = parsedRange?.total;
       int? last;
       try {
         await for (final chunk in data.stream) {
@@ -287,10 +294,38 @@ class DownloadManager {
           final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
           if (last != now) {
             last = now;
-            onReceiveProgress?.call(written, contentLength);
+            onReceiveProgress?.call(
+              written,
+              serverTotal ?? contentLength,
+            );
           }
         }
         await sink.close();
+        if (expectedEnd != null) {
+          final expectedWritten = expectedEnd + 1;
+          if (written != expectedWritten) {
+            // 实际字节与 Content-Range 声明不符：少字节保留有效前缀供下次续传，多字节清空避免错位
+            await fail(
+              DownloadResumeException(
+                'body bytes mismatch Content-Range: wrote=$written expected=$expectedWritten',
+              ),
+              delete: written > expectedWritten || shouldDeleteOnFailure(written),
+            );
+            return;
+          }
+          if (serverTotal != null && expectedEnd < serverTotal - 1) {
+            // 服务端只给到非末尾分段（end < total-1）：文件已有完整前缀 end+1，继续下一轮拉剩余
+            if (partialRangeRounds++ >= 64) {
+              await fail(
+                const DownloadResumeException('too many partial 206 segments'),
+                delete: false,
+              );
+              return;
+            }
+            onReceiveProgress?.call(written, serverTotal);
+            continue;
+          }
+        }
         _status = DownloadStatus.completed;
         onDone();
         return;

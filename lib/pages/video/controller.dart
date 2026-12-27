@@ -344,8 +344,10 @@ class VideoDetailController extends GetxController
     // volume
     volume = entry.volume;
     firstVideo = VideoItem(
-      id: entry.preferedVideoQuality,
-      quality: VideoQuality.fromCode(entry.preferedVideoQuality),
+      id: entry.videoQuality ?? entry.preferedVideoQuality,
+      quality: VideoQuality.fromCode(
+        entry.videoQuality ?? entry.preferedVideoQuality,
+      ),
       width: entry.ep?.width ?? entry.pageData?.width ?? 1,
       height: entry.ep?.height ?? entry.pageData?.height ?? 1,
     );

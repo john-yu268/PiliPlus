@@ -99,6 +99,10 @@ abstract final class DownloadHttp {
               aid: entry.avid,
               bvid: entry.bvid,
               cid: entry.cid,
+              // 保留默认 125+116 合并基础上，额外优先拉取用户所选解锁档
+              preferredQn: entry.preferedVideoQuality > 0
+                  ? entry.preferedVideoQuality
+                  : null,
             );
           } catch (_) {}
         }
