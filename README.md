@@ -38,6 +38,36 @@
 > 日常持续编译与私有维护在私有仓进行，本公开 fork 主要用于向上游提交 Issue / PR、交流修复代码。版权归原项目所有，请优先支持上游官方仓库。
 <!-- CUSTOM_FORK_DECLARATION_END -->
 
+## 定制版说明（custom 分支）
+
+本仓库是基于上游 PiliPlus `2.2.2` 的二次定制分支，最新版本 **`2.2.2+5745`**（对应 commit `1fd319405`）。
+
+### 下载安装包
+
+- 公开仓 Releases：https://github.com/wxz2672554287/PiliPlus/releases （tag `v2.2.2-custom.5745`）
+- 私有仓 Releases：https://github.com/wxz2672554287/PiliPlus-custom/releases （tag `v2.2.2-custom.5745`）
+
+### 核心定制功能
+
+1. **非大会员解锁会员画质**：登录非大会员账号下解锁片源支持的 HDR 真彩（125）/ 1080P60（116）/ 4K（120）等会员画质。
+2. **解锁会员画质离线下载**：下载同样支持解锁高画质，自动匹配同源音轨、使用独立请求头，并严格校验断点续传。
+3. **多 CDN 下高/低画质切换修复与自动恢复**：L1 镜像候选重试 → L2 优先重拉恢复原画质 → L3 相邻非解锁画质降级。
+4. **4483 端口与第三方 PCDN 修复**：保留第三方 PCDN 原始 host 与端口（如 `:4483`、`:8082`），避免误换源导致 403。
+5. **空降助手优化**：默认服务器为 `bsb.prts.cc`，兼容 `h2` 与 `http/1.1` 双协议。
+
+### 安装与覆盖升级说明
+
+- **Windows**：直接运行安装包覆盖安装，用户数据保留。
+- **Android**：使用固定签名（证书 SHA-256：`ee7f70ae8a6b9f9599199093805f20b4acf850f7128807e6f9f521dd24b653eb`，arm64 单架构），可直接覆盖旧定制版；**首次从官方原版换成本定制版需先导出数据备份，再导入恢复**（因签名证书不同需卸载原版）。
+- **iOS**：IPA 为未签名包，需自行签名（自签）或使用 TrollStore 安装。
+
+### ⚠️ 下一步计划（已知待办）
+
+1. **CDN 切换界面的「自动测速」结果不正确**：用户实测反馈选 CDN 弹窗的自动测速数值不对（播放本身与解锁画质离线下载已手测通过）。待排查 `lib/pages/setting/widgets/select_dialog.dart` 的 `_startSpeedTest()` 与 `_handleSpeedTestError`（约 :142–250，开关为 `Pref.cdnSpeedTest` / `CDN 测速`），核对测速 URL、UA/Referer 请求头（粉版流与普通流要求不同）以及 403/超时时长统计逻辑。对应界面入口为播放器顶栏右侧 `⋮`（`IconButton(tooltip: "更多设置")`，见 `lib/pages/video/widgets/header_control.dart:1764`、`lib/pages/video/view.dart:641`）。
+2. **自动化 GUI 测试点不到「更多设置」按钮的问题**：「更多设置」是播放器控制栏内的 `IconButton`（图标 `Icons.more_vert_outlined`），只有 `tooltip` 没设显式语义 label，且播放器控制栏默认几秒后隐藏导致不在无障碍树里，自动化脚本因此找不到/点不中。后续考虑给关键按钮补显式 `Semantics` 标签（不影响合并布局）或在测试中先展开控制栏再按坐标点击。
+
+---
+
 ## 适配平台
 
 - [x] Android
