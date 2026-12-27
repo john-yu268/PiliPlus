@@ -748,7 +748,7 @@ class DownloadService extends GetxService {
 
   void _onReceive(int progress, int total) {
     if (curDownload.value case final entry?) {
-      if (progress == 0 && total != 0) {
+      if (total != 0 && (progress == 0 || total > entry.totalBytes)) {
         _updateBiliDownloadEntryJson(entry..totalBytes = total);
       }
       entry

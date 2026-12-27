@@ -82,15 +82,20 @@ class DownloadManager {
   /// 默认走全局 http11Dio；测试可注入指向本地 HttpServer 的 Dio。
   Dio get _dio => _dioOverride ?? Request.http11Dio;
 
-  static Map<String, String> buildRequestHeaders(Map<String, String> headers, int received) =>
-      {'accept-encoding': 'identity', ...headers, 'range': 'bytes=$received-'};
+  static Map<String, String> buildRequestHeaders(
+    Map<String, String> headers,
+    int received,
+  ) => {'accept-encoding': 'identity', ...headers, 'range': 'bytes=$received-'};
 
   /// HEAD 探测服务端总长度时用的请求头：与普通下载一致，但不带 Range。
-  static Map<String, String> buildProbeHeaders(Map<String, String> headers) =>
-      {'accept-encoding': 'identity', ...headers};
+  static Map<String, String> buildProbeHeaders(Map<String, String> headers) => {
+    'accept-encoding': 'identity',
+    ...headers,
+  };
 
-  static final RegExp _contentRangeRegExp =
-      RegExp(r'^bytes\s+(?:(\d+)-(\d+)|\*)/(\d+|\*)$');
+  static final RegExp _contentRangeRegExp = RegExp(
+    r'^bytes\s+(?:(\d+)-(\d+)|\*)/(\d+|\*)$',
+  );
 
   /// 解析 `Content-Range: bytes start-end/total` 或 `bytes */total`（416）。
   static ContentRangeInfo? parseContentRange(String? raw) {
@@ -100,7 +105,9 @@ class DownloadManager {
     final start = match.group(1);
     final end = match.group(2);
     final total = match.group(3);
-    final parsedTotal = total == null || total == '*' ? null : int.tryParse(total);
+    final parsedTotal = total == null || total == '*'
+        ? null
+        : int.tryParse(total);
     if (total != null && total != '*' && parsedTotal == null) return null;
     return ContentRangeInfo(
       start: start == null ? null : int.tryParse(start),
@@ -277,15 +284,16 @@ class DownloadManager {
         mode: append ? FileMode.writeOnlyAppend : FileMode.writeOnly,
       );
       // data.contentLength == -1 表示长度未知，与原实现保持一致直接相加。
-      final contentLength = data.contentLength + startOffset;
+      // 206 分段时 contentLength 只是本段长度，进度总数必须用服务端完整大小 serverTotal。
+      final parsedRange = parseContentRange(contentRange);
+      final serverTotal = parsedRange?.total;
+      final totalBytes = serverTotal ?? (data.contentLength + startOffset);
       if (startOffset == 0) {
-        onReceiveProgress?.call(0, contentLength);
+        onReceiveProgress?.call(0, totalBytes);
       }
 
       var written = startOffset;
-      final parsedRange = parseContentRange(contentRange);
       final expectedEnd = statusCode == 206 ? parsedRange?.end : null;
-      final serverTotal = parsedRange?.total;
       int? last;
       try {
         await for (final chunk in data.stream) {
@@ -296,7 +304,7 @@ class DownloadManager {
             last = now;
             onReceiveProgress?.call(
               written,
-              serverTotal ?? contentLength,
+              totalBytes,
             );
           }
         }
@@ -309,7 +317,8 @@ class DownloadManager {
               DownloadResumeException(
                 'body bytes mismatch Content-Range: wrote=$written expected=$expectedWritten',
               ),
-              delete: written > expectedWritten || shouldDeleteOnFailure(written),
+              delete:
+                  written > expectedWritten || shouldDeleteOnFailure(written),
             );
             return;
           }
@@ -322,7 +331,7 @@ class DownloadManager {
               );
               return;
             }
-            onReceiveProgress?.call(written, serverTotal);
+            onReceiveProgress?.call(written, totalBytes);
             continue;
           }
         }
@@ -355,7 +364,8 @@ class DownloadManager {
         options: Options(
           headers: buildProbeHeaders(headers),
           extra: {'account': const NoAccount()},
-          validateStatus: (status) => status != null && status >= 200 && status < 400,
+          validateStatus: (status) =>
+              status != null && status >= 200 && status < 400,
         ),
         cancelToken: _cancelToken,
       );

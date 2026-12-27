@@ -15,6 +15,9 @@ import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:collection/collection.dart';
 
+/// 解锁可获取的会员高画质档位；指定单档 qn 时走单次 gRPC（8s 超时）
+const Set<int> _unlockQnSet = {112, 116, 120, 125, 126, 127, 129};
+
 abstract final class DownloadHttp {
   static const String referer = "https://www.bilibili.com/";
   static const String userAgent = "Bilibili Freedoooooom/MarkII";
@@ -24,7 +27,13 @@ abstract final class DownloadHttp {
   /// 按流来源给出下载请求头：
   /// - 解锁流（PlayViewUnite）：必须粉版 UA 且不带 Referer（空/省略 Referer 均 206，带 B 站 Referer 会 403）；
   /// - 普通 HTTP 流：浏览器 PC UA + B 站 Referer（实测 upos / mcdn / mountaintoys 均 206）。
-  static Map<String, String> headersForStream(bool isUnlockStream) => isUnlockStream
+  /// 会员高画质档（112/116/120/125/126/127/129）返回单档 qn 精准拉取（仅 1 次 gRPC，超时 8s）；
+  /// 普通画质返回 null，维持默认 125+116 合并行为。
+  static int? unlockSingleQn(int preferedQuality) =>
+      _unlockQnSet.contains(preferedQuality) ? preferedQuality : null;
+
+  static Map<String, String> headersForStream(bool isUnlockStream) =>
+      isUnlockStream
       ? const {'user-agent': unlockUserAgent}
       : const {'user-agent': BrowserUa.pc, 'referer': referer};
 
@@ -99,10 +108,8 @@ abstract final class DownloadHttp {
               aid: entry.avid,
               bvid: entry.bvid,
               cid: entry.cid,
-              // 保留默认 125+116 合并基础上，额外优先拉取用户所选解锁档
-              preferredQn: entry.preferedVideoQuality > 0
-                  ? entry.preferedVideoQuality
-                  : null,
+              // 会员高画质档走单 qn 精准拉取（1 次 gRPC，超时 8s），避免多档串行超时
+              qn: DownloadHttp.unlockSingleQn(entry.preferedVideoQuality),
             );
           } catch (_) {}
         }
