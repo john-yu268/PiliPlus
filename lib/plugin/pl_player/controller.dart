@@ -162,6 +162,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool _exhausted = false;
   bool _exhaustedReported = false;
   int _retryGen = 0;
+  int _openSeq = 0;
   String _lastErrorText = '';
   void Function(Duration position, String error)? _onStreamExhausted;
   VoidCallback? _onStreamHealthy;
@@ -744,6 +745,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     VoidCallback? onStreamHealthy,
   }) async {
     try {
+      final int openSeq = ++_openSeq;
       _processing = true;
       _retryGen++;
       _healthyTimer?.cancel();
@@ -788,12 +790,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           _videoPlayerController!.state.playing) {
         await pause(notify: false);
       }
+      if (openSeq != _openSeq) {
+        return;
+      }
 
       if (_playerCount == 0) {
         return;
       }
       // 配置Player 音轨、字幕等等
-      await _createVideoController(dataSource, seekTo, volume, rotate);
+      await _createVideoController(dataSource, seekTo, volume, rotate, openSeq);
+      if (openSeq != _openSeq) {
+        return;
+      }
 
       if (_playerCount == 0) {
         _removeListeners();
@@ -932,8 +940,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     DataSource dataSource,
     Duration? seekTo,
     Volume? volume,
-    int? rotate,
-  ) async {
+    int? rotate, [
+    int? openSeq,
+  ]) async {
     isBuffering.value = false;
     _heartDuration = 0;
     danmakuController?.clear();
@@ -969,6 +978,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       audioFilterExtras(volume, map: extras);
     }
     assert(!isLive || seekTo == null);
+    if (openSeq != null && openSeq != _openSeq) {
+      return;
+    }
     _applyMediaHeader(player, dataSource: dataSource);
     await player.open(
       Media(
@@ -978,6 +990,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ),
       play: false,
     );
+    if (openSeq != null && openSeq != _openSeq) {
+      return;
+    }
     _applyMediaHeader(player, dataSource: dataSource);
   }
 
@@ -1068,6 +1083,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (gen != _retryGen || retry != _retry || player != _videoPlayerController) {
         return;
       }
+      final int openSeq = ++_openSeq;
       try {
         _applyMediaHeader(player, dataSource: dataSource);
         await player.open(
@@ -1080,8 +1096,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           ),
           play: true,
         );
+        if (openSeq != _openSeq || gen != _retryGen || retry != _retry) {
+          return;
+        }
       } catch (_) {
-        if (gen == _retryGen && retry == _retry && player == _videoPlayerController) {
+        if (openSeq == _openSeq &&
+            gen == _retryGen &&
+            retry == _retry &&
+            player == _videoPlayerController) {
           _scheduleRetry(player, '');
         }
       }
@@ -1096,6 +1118,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _retryTimer = null;
     _retryGen++;
     final gen = _retryGen;
+    final int openSeq = ++_openSeq;
     _exhausted = false;
     _exhaustedReported = false;
     _healthyNotified = false;
@@ -1114,7 +1137,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (!isLive) media = media.copyWith(start: ctr.state.position);
       _applyMediaHeader(ctr, dataSource: dataSource);
       await ctr.open(media, play: true);
-      if (gen != _retryGen || ctr != _videoPlayerController) return;
+      if (openSeq != _openSeq ||
+          gen != _retryGen ||
+          ctr != _videoPlayerController) {
+        return;
+      }
       dataStatus.value = DataStatus.loading;
     }
   }
@@ -1174,7 +1201,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void _scheduleHealthyNotify(NativePlayer player) {
-    if (_onStreamHealthy == null || _healthyNotified) return;
+    if (_onStreamHealthy == null ||
+        _healthyNotified ||
+        (_healthyTimer?.isActive ?? false)) {
+      return;
+    }
     _healthyTimer?.cancel();
     _healthyTimer = Timer(const Duration(seconds: 2), () {
       if (_healthyNotified ||
@@ -1258,6 +1289,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           makeHeartBeat(posInSeconds);
         }
 
+        if (!_healthyNotified &&
+            player.state.playing &&
+            !player.state.buffering &&
+            position > Duration.zero) {
+          _scheduleHealthyNotify(player);
+        }
+
         for (final element in _positionListeners) {
           element(position);
         }
@@ -1271,7 +1309,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       }),
       stream.buffering.listen((bool buffering) {
         isBuffering.value = buffering;
-        if (buffering && !_healthyNotified) _healthyTimer?.cancel();
+        if (!_healthyNotified) {
+          if (buffering) {
+            _healthyTimer?.cancel();
+          } else {
+            _scheduleHealthyNotify(player);
+          }
+        }
         if (!playerStatus.isCompleted) {
           _stopWakeLockTimer();
           _updatePlaybackState();

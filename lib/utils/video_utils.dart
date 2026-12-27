@@ -148,9 +148,7 @@ abstract final class VideoUtils {
         _ipv4Regex.hasMatch(host)) {
       return true;
     }
-    if (!uri.path.startsWith('/upgcxcode')) {
-      return true;
-    }
+    // 官方 UPOS host（含 upos-* / proxy-tf-*）无论路径如何均不算 PCDN；其余未知非 UPOS 域名不擅自换 host
     return !_uposHostRegex.hasMatch(host);
   }
 
