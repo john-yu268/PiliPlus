@@ -308,3 +308,66 @@ jobs:
             - Android `arm64-v8a` APK
             - Windows `x64` 便携版 ZIP & 安装版 EXE
           files: release_assets/*
+
+      - name: Send QQ Mail Notification
+        env:
+          SMTP_USER: ${{ secrets.QQ_MAIL_USER || '2083046686@qq.com' }}
+          SMTP_AUTH_CODE: ${{ secrets.QQ_MAIL_AUTH_CODE }}
+          MAIL_TO: "2083046686@qq.com"
+          UPSTREAM_TAG: ${{ needs.check.outputs.upstream_tag }}
+          CUSTOM_SHA: ${{ needs.check.outputs.custom_sha }}
+          RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          if [ -z "$SMTP_AUTH_CODE" ]; then
+            echo "QQ_MAIL_AUTH_CODE secret is not set; skipping email notification."
+            exit 0
+          fi
+
+          python3 - <<'PY'
+          import os, glob, smtplib
+          from email.mime.text import MIMEText
+          from email.header import Header
+
+          smtp_user = os.environ["SMTP_USER"]
+          smtp_pass = os.environ["SMTP_AUTH_CODE"]
+          mail_to = os.environ["MAIL_TO"]
+          upstream_tag = os.environ["UPSTREAM_TAG"]
+          custom_sha = os.environ["CUSTOM_SHA"]
+          release_tag = os.environ["RELEASE_TAG"]
+          repo = os.environ["REPO"]
+          run_id = os.environ["RUN_ID"]
+
+          release_url = f"https://github.com/{repo}/releases/tag/{release_tag}"
+          run_url = f"https://github.com/{repo}/actions/runs/{run_id}"
+          files = sorted(os.path.basename(p) for p in glob.glob("release_assets/*"))
+
+          links_html = "".join(
+              f'<li><a href="https://github.com/{repo}/releases/download/{release_tag}/{f}">{f}</a></li>'
+              for f in files
+          )
+
+          html = f"""
+          <h3>PiliPlus 定制版已自动编译并发布</h3>
+          <ul>
+            <li><b>上游版本</b>：bggRGjQaUbCoE/PiliPlus <code>{upstream_tag}</code></li>
+            <li><b>定制分支</b>：wxz2672554287/PiliPlus <code>custom@{custom_sha}</code></li>
+            <li><b>Release 页面</b>：<a href="{release_url}">{release_url}</a></li>
+            <li><b>构建日志</b>：<a href="{run_url}">{run_url}</a></li>
+          </ul>
+          <p><b>直链下载：</b></p>
+          <ul>{links_html}</ul>
+          """
+
+          msg = MIMEText(html, "html", "utf-8")
+          msg["From"] = smtp_user
+          msg["To"] = mail_to
+          msg["Subject"] = Header(f"PiliPlus 新版发布: {upstream_tag} (custom {custom_sha})", "utf-8")
+
+          with smtplib.SMTP_SSL("smtp.qq.com", 465, timeout=30) as server:
+              server.login(smtp_user, smtp_pass)
+              server.sendmail(smtp_user, [mail_to], msg.as_string())
+
+          print(f"Email notification sent to {mail_to}")
+          PY
