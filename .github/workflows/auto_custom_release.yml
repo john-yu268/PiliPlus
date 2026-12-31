@@ -1,0 +1,310 @@
+name: Auto Build Custom Release (Android arm64 + Windows x64)
+
+on:
+  schedule:
+    # 每天北京时间 10:00 (UTC 02:00) 自动检查上游最新版与 custom 分支
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "指定上游 Tag（留空则自动拉取 bggRGjQaUbCoE/PiliPlus 最新 Release）"
+        required: false
+        default: ""
+        type: string
+      force_build:
+        description: "强制重新编译发布（即使该版本 Release 已存在）"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: auto-custom-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Check Upstream & Custom Versions
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      upstream_tag: ${{ steps.check.outputs.upstream_tag }}
+      custom_sha: ${{ steps.check.outputs.custom_sha }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+    steps:
+      - name: Check versions and existing release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+          FORCE_BUILD: ${{ inputs.force_build }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "$INPUT_TAG" ]; then
+            UPSTREAM_TAG="$INPUT_TAG"
+          else
+            UPSTREAM_TAG=$(curl -fsSL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/bggRGjQaUbCoE/PiliPlus/releases?per_page=10" \
+              | jq -r '[.[] | select(.draft == false)][0].tag_name')
+          fi
+
+          if [ -z "$UPSTREAM_TAG" ] || [ "$UPSTREAM_TAG" = "null" ]; then
+            echo "ERROR: Failed to resolve upstream release tag"
+            exit 1
+          fi
+
+          CUSTOM_SHA=$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/wxz2672554287/PiliPlus/commits/custom" \
+            | jq -r '.sha[0:7]')
+
+          if [ -z "$CUSTOM_SHA" ] || [ "$CUSTOM_SHA" = "null" ]; then
+            echo "ERROR: Failed to resolve custom branch SHA"
+            exit 1
+          fi
+
+          RELEASE_TAG="${UPSTREAM_TAG}-custom-${CUSTOM_SHA}"
+          echo "Upstream tag: $UPSTREAM_TAG"
+          echo "Custom SHA:   $CUSTOM_SHA"
+          echo "Release tag:  $RELEASE_TAG"
+
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/tags/${RELEASE_TAG}")
+
+          if [ "$HTTP_CODE" = "200" ] && [ "$FORCE_BUILD" != "true" ]; then
+            echo "Release ${RELEASE_TAG} already exists. Skipping build."
+            SHOULD_BUILD="false"
+          else
+            echo "Will build and publish Release ${RELEASE_TAG}."
+            SHOULD_BUILD="true"
+          fi
+
+          {
+            echo "should_build=$SHOULD_BUILD"
+            echo "upstream_tag=$UPSTREAM_TAG"
+            echo "custom_sha=$CUSTOM_SHA"
+            echo "release_tag=$RELEASE_TAG"
+          } >> "$GITHUB_OUTPUT"
+
+  build_android_arm64:
+    name: Build Android arm64-v8a
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ephemeral clone custom & merge upstream tag (no push)
+        env:
+          UPSTREAM_TAG: ${{ needs.check.outputs.upstream_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --branch custom https://github.com/wxz2672554287/PiliPlus.git .
+          git remote add upstream https://github.com/bggRGjQaUbCoE/PiliPlus.git
+          git fetch upstream tag "$UPSTREAM_TAG" --no-tags
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          if ! git merge --no-edit FETCH_HEAD; then
+            CONFLICTS=$(git diff --name-only --diff-filter=U)
+            echo "Merge conflicts detected:"
+            echo "$CONFLICTS"
+            if [ "$CONFLICTS" = "lib/services/download/download_manager.dart" ]; then
+              echo "Auto-resolving known conflict in download_manager.dart (keeping custom branch version)..."
+              git checkout --ours -- lib/services/download/download_manager.dart
+              git add lib/services/download/download_manager.dart
+              git commit --no-edit
+            else
+              echo "ERROR: Unexpected merge conflicts require manual review."
+              exit 1
+            fi
+          fi
+          git log -3 --oneline
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: "zulu"
+          java-version: "21"
+          cache: "gradle"
+          cache-dependency-path: |
+            android/*.gradle*
+            android/**/gradle-wrapper.properties
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version-file: pubspec.yaml
+          cache: true
+
+      - name: Apply Patch
+        shell: pwsh
+        run: lib/scripts/patch.ps1 android
+
+      - name: Free Runner Disk Space
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android/sdk/ndk /usr/local/lib/android/sdk/system-images /usr/local/lib/android/sdk/emulator /opt/ghc /usr/local/lib/boost /usr/local/share/powershell/Modules /usr/share/swift 2>/dev/null || true
+          sudo apt-get clean || true
+          df -h /
+
+      - name: Write Keystore (Optional)
+        env:
+          KS_BASE64: ${{ secrets.SIGN_KEYSTORE_BASE64 }}
+          KS_STORE_PWD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KS_KEY_PWD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
+        run: |
+          if [ -n "$KS_BASE64" ]; then
+            printf '%s' "$KS_BASE64" | base64 --decode > android/app/key.jks
+            printf 'storeFile=%s\n' "key.jks" > android/key.properties
+            printf 'storePassword=%s\n' "$KS_STORE_PWD" >> android/key.properties
+            printf 'keyAlias=%s\n' "$KS_ALIAS" >> android/key.properties
+            printf 'keyPassword=%s\n' "$KS_KEY_PWD" >> android/key.properties
+          fi
+
+      - name: Set and Extract Version
+        shell: pwsh
+        run: lib/scripts/build.ps1 android
+
+      - name: Build Android arm64-v8a Release APK
+        run: flutter build apk --release --target-platform android-arm64 --split-per-abi --dart-define-from-file=pili_release.json --no-pub
+
+      - name: Rename APK
+        shell: bash
+        run: |
+          mv build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "PiliPlus_android_${{ env.version }}_arm64-v8a.apk"
+          ls -lh PiliPlus_android_*_arm64-v8a.apk
+
+      - name: Upload Android arm64 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-arm64
+          path: PiliPlus_android_*_arm64-v8a.apk
+          retention-days: 7
+
+  build_win_x64:
+    name: Build Windows x64
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Ephemeral clone custom & merge upstream tag (no push)
+        env:
+          UPSTREAM_TAG: ${{ needs.check.outputs.upstream_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --branch custom https://github.com/wxz2672554287/PiliPlus.git .
+          git remote add upstream https://github.com/bggRGjQaUbCoE/PiliPlus.git
+          git fetch upstream tag "$UPSTREAM_TAG" --no-tags
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          if ! git merge --no-edit FETCH_HEAD; then
+            CONFLICTS=$(git diff --name-only --diff-filter=U)
+            echo "Merge conflicts detected:"
+            echo "$CONFLICTS"
+            if [ "$CONFLICTS" = "lib/services/download/download_manager.dart" ]; then
+              echo "Auto-resolving known conflict in download_manager.dart (keeping custom branch version)..."
+              git checkout --ours -- lib/services/download/download_manager.dart
+              git add lib/services/download/download_manager.dart
+              git commit --no-edit
+            else
+              echo "ERROR: Unexpected merge conflicts require manual review."
+              exit 1
+            fi
+          fi
+          git log -3 --oneline
+
+      - name: Install unzip
+        run: choco install unzip -y
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version-file: pubspec.yaml
+
+      - name: Add fastforge and Inno Setup
+        run: |
+          dart pub global activate fastforge
+          choco install innosetup
+
+      - name: Add Chinese language file for Inno Setup
+        shell: pwsh
+        run: |
+          Copy-Item "windows/packaging/exe/ChineseSimplified.isl" "C:\Program Files (x86)\Inno Setup 6\Languages\ChineseSimplified.isl"
+
+      - name: Set and Extract Version
+        shell: pwsh
+        run: lib/scripts/build.ps1
+
+      - name: Apply Patch
+        shell: pwsh
+        run: lib/scripts/patch.ps1 windows
+
+      - name: Build Windows x64
+        run: |
+          fastforge package --platform windows --targets exe --flutter-build-args="dart-define-from-file=pili_release.json,no-pub" --skip-clean
+
+      - name: Prepare & Compress Release Files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "Release/PiliPlus-Win", "WinOutput" | Out-Null
+          Move-Item "build/windows/x64/runner/Release/*" "Release/PiliPlus-Win/"
+          $setupExe = Get-ChildItem -Path "dist" -Recurse -Filter "*.exe" | Select-Object -First 1
+          Move-Item $setupExe.FullName "WinOutput/PiliPlus_windows_${env:version}_x64_setup.exe"
+          Compress-Archive -Path "Release/PiliPlus-Win" -DestinationPath "WinOutput/PiliPlus_windows_${env:version}_x64_portable.zip"
+          Get-ChildItem "WinOutput"
+
+      - name: Upload Windows x64 Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: WinOutput/*
+          retention-days: 7
+
+  release:
+    name: Publish to Fork Releases
+    needs: [check, build_android_arm64, build_win_x64]
+    if: needs.check.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download All Build Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: List Release Assets
+        run: ls -lh release_assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.check.outputs.release_tag }}
+          name: PiliPlus ${{ needs.check.outputs.upstream_tag }} (custom ${{ needs.check.outputs.custom_sha }})
+          prerelease: false
+          make_latest: true
+          body: |
+            自动合并构建（仅在 CI 临时环境合并，未修改分支、未同步上游）：
+            - **上游版本**：`bggRGjQaUbCoE/PiliPlus` `${{ needs.check.outputs.upstream_tag }}`
+            - **定制分支**：`wxz2672554287/PiliPlus` `custom` (`${{ needs.check.outputs.custom_sha }}`)
+
+            包含安装包：
+            - Android `arm64-v8a` APK
+            - Windows `x64` 便携版 ZIP & 安装版 EXE
+          files: release_assets/*
