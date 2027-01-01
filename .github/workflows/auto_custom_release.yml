@@ -355,8 +355,8 @@ jobs:
           import os, glob, time, hmac, hashlib, base64, json, urllib.request, urllib.parse
 
           gh_token = os.environ.get("GH_TOKEN", "")
-          webhook = os.environ["DINGTALK_WEBHOOK"].strip()
-          secret = os.environ.get("DINGTALK_SECRET", "").strip()
+          webhook = os.environ["DINGTALK_WEBHOOK"].lstrip("\ufeff").strip()
+          secret = os.environ.get("DINGTALK_SECRET", "").lstrip("\ufeff").strip()
           upstream_tag = os.environ["UPSTREAM_TAG"]
           custom_sha = os.environ["CUSTOM_SHA"]
           release_tag = os.environ["RELEASE_TAG"]
