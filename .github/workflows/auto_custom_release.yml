@@ -377,11 +377,29 @@ jobs:
 
           rel_info = gh_get_json(f"https://api.github.com/repos/bggRGjQaUbCoE/PiliPlus/releases/tags/{upstream_tag}")
           upstream_notes = (rel_info.get("body") or "（上游未填写更新日志）").strip()
-          if len(upstream_notes) > 2000:
-              upstream_notes = upstream_notes[:2000] + "\n...(更多请点击链接查看)"
+          if len(upstream_notes) > 1200:
+              upstream_notes = upstream_notes[:1200] + "\n...(更多请点击上游链接查看)"
 
           custom_info = gh_get_json(f"https://api.github.com/repos/wxz2672554287/PiliPlus/commits/{custom_sha}")
           custom_msg = (custom_info.get("commit", {}).get("message") or "（无提交说明）").strip().splitlines()[0]
+
+          custom_rels = gh_get_json("https://api.github.com/repos/wxz2672554287/PiliPlus/releases?per_page=1")
+          custom_rel = custom_rels[0] if isinstance(custom_rels, list) and custom_rels else {}
+          custom_rel_name = custom_rel.get("name") or custom_rel.get("tag_name") or "custom"
+          custom_rel_url = custom_rel.get("html_url") or "https://github.com/wxz2672554287/PiliPlus/releases"
+          custom_notes = (custom_rel.get("body") or "").strip()
+          if custom_notes:
+              if len(custom_notes) > 1200:
+                  custom_notes = custom_notes[:1200] + "\n...(更多请点击定制版 Release 查看)"
+          else:
+              custom_commits = gh_get_json("https://api.github.com/repos/wxz2672554287/PiliPlus/commits?sha=custom&per_page=5")
+              if isinstance(custom_commits, list) and custom_commits:
+                  custom_notes = "\n".join(
+                      f"- `{c.get('sha', '')[:7]}` {(c.get('commit', {}).get('message') or '').splitlines()[0]}"
+                      for c in custom_commits
+                  )
+              else:
+                  custom_notes = f"- `{custom_sha}` {custom_msg}"
 
           release_url = f"https://github.com/{repo}/releases/tag/{release_tag}"
           upstream_url = f"https://github.com/bggRGjQaUbCoE/PiliPlus/releases/tag/{upstream_tag}"
@@ -396,10 +414,11 @@ jobs:
           text = (
               f"### PiliPlus 定制版已发布：{upstream_tag}\n\n"
               f"- **上游版本**：[{upstream_tag}]({upstream_url})\n"
-              f"- **定制分支**：`custom@{custom_sha}`（{custom_msg}）\n"
+              f"- **定制分支**：[{custom_rel_name}]({custom_rel_url}) / `custom@{custom_sha}`（{custom_msg}）\n"
               f"- **发布页面**：[点击查看 Release]({release_url})\n\n"
               f"#### 安装包直链\n{links_md}\n\n"
-              f"#### 上游更新内容\n{upstream_notes}\n"
+              f"#### 定制分支更新内容（{custom_rel_name}）\n{custom_notes}\n\n"
+              f"#### 上游更新内容（{upstream_tag}）\n{upstream_notes}\n"
           )
 
           if secret:
