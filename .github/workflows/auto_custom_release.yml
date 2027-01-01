@@ -149,6 +149,13 @@ jobs:
         shell: pwsh
         run: lib/scripts/patch.ps1 android
 
+      - name: Build pili_mux native library (Android arm64)
+        shell: bash
+        run: |
+          if [ -f native/mux/scripts/build_android.sh ]; then
+            bash native/mux/scripts/build_android.sh
+          fi
+
       - name: Free Runner Disk Space
         shell: bash
         run: |
@@ -254,6 +261,20 @@ jobs:
         shell: pwsh
         run: lib/scripts/patch.ps1 windows
 
+      - name: Install MinGW-w64 (for pili_mux)
+        shell: pwsh
+        run: |
+          if (Test-Path "native/mux/scripts/build_windows.sh") {
+            choco install mingw -y --no-progress
+          }
+
+      - name: Build pili_mux native library (Windows x64)
+        shell: bash
+        run: |
+          if [ -f native/mux/scripts/build_windows.sh ]; then
+            bash native/mux/scripts/build_windows.sh
+          fi
+
       - name: Build Windows x64
         run: |
           fastforge package --platform windows --targets exe --flutter-build-args="dart-define-from-file=pili_release.json,no-pub" --skip-clean
@@ -265,6 +286,11 @@ jobs:
           Move-Item "build/windows/x64/runner/Release/*" "Release/PiliPlus-Win/"
           $setupExe = Get-ChildItem -Path "dist" -Recurse -Filter "*.exe" | Select-Object -First 1
           Move-Item $setupExe.FullName "WinOutput/PiliPlus_windows_${env:version}_x64_setup.exe"
+          if (Test-Path "native/mux/scripts/smoke_windows.ps1") {
+            $env:PILI_MUX_DLL = "Release/PiliPlus-Win/pili_mux.dll"
+            pwsh -NoProfile -File native/mux/scripts/smoke_windows.ps1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           Compress-Archive -Path "Release/PiliPlus-Win" -DestinationPath "WinOutput/PiliPlus_windows_${env:version}_x64_portable.zip"
           Get-ChildItem "WinOutput"
 
