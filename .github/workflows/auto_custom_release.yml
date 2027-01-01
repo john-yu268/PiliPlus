@@ -2,8 +2,8 @@ name: Auto Build Custom Release (Android arm64 + Windows x64)
 
 on:
   schedule:
-    # 每天北京时间 10:00 (UTC 02:00) 自动检查上游最新版与 custom 分支
-    - cron: "0 2 * * *"
+    # 每天北京时间 07:00 (UTC 23:00) 自动检查上游最新版与 custom 分支
+    - cron: "0 23 * * *"
   workflow_dispatch:
     inputs:
       upstream_tag:
